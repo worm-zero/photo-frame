@@ -28,6 +28,9 @@ class Prefs(context: Context) {
     var lastSync: Long
         get() = sp.getLong("lastSync", 0L)
         set(v) { sp.edit().putLong("lastSync", v).apply() }
+    var syncReport: String
+        get() = sp.getString("syncReport", "") ?: ""
+        set(v) { sp.edit().putString("syncReport", v).apply() }
     var cameraOnly: Boolean
         get() = sp.getBoolean("cameraOnly", false)
         set(v) { sp.edit().putBoolean("cameraOnly", v).apply() }

@@ -78,6 +78,7 @@ class SettingsActivity : Activity() {
         col.addView(libraryStatus)
         col.addView(button("Check for new photos now") { syncNow(fromScratch = false) })
         col.addView(button("Rebuild the photo list from scratch") { syncNow(fromScratch = true) })
+        col.addView(button("Show the photo list report") { showReport() })
         col.addView(toggle("Camera photos only (skips screenshots, downloads and saved images)", p.cameraOnly) {
             p.cameraOnly = it
             refreshStatus()
@@ -228,6 +229,28 @@ class SettingsActivity : Activity() {
                 libraryStatus.text = "Update failed: ${e.message}"
             }
         }
+    }
+
+    private fun showReport() {
+        val report = app.prefs.syncReport.ifEmpty {
+            "No report yet. Tap \"Rebuild the photo list from scratch\", wait for it to finish, then try again."
+        }
+        val body = TextView(this).apply {
+            text = report
+            textSize = 13f
+            setTextIsSelectable(true)
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Photo list report")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setPositiveButton("Copy") { _, _ ->
+                val cm = getSystemService(android.content.ClipboardManager::class.java)
+                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Photo list report", report))
+                toast("Copied. Paste it into your chat with Claude.")
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun requestAdmin() {

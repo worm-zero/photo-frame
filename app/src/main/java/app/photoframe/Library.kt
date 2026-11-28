@@ -65,6 +65,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
             var url = savedLink ?: START
             val working: HashMap<String, Entry> =
                 if (incremental) synchronized(this) { HashMap(entries) } else HashMap()
+            val report = SyncReport(incremental)
 
             while (true) {
                 val page = try {
@@ -79,14 +80,25 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                     throw e
                 }
 
+                report.pages++
                 val items = page.optJSONArray("value")
                 if (items != null) {
                     for (i in 0 until items.length()) {
                         val item = items.getJSONObject(i)
                         val id = item.optString("id")
                         if (id.isEmpty()) continue
-                        val entry = toEntry(item)
-                        if (entry == null) working.remove(id) else working[id] = entry
+                        report.items++
+                        val (entry, kind) = classify(item)
+                        report.count(kind)
+                        when {
+                            entry != null -> {
+                                working[id] = entry
+                                report.imageIds.add(id)
+                            }
+                            // Listed again without enough detail to judge: keep what we had.
+                            kind == UNCLEAR && working.containsKey(id) -> report.unclearKept++
+                            working.remove(id) != null -> report.removed(kind, item)
+                        }
                     }
                 }
                 progress(working.size)
@@ -106,24 +118,93 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 val delta = page.optString("@odata.deltaLink")
                 if (delta.isNotEmpty()) prefs.deltaLink = delta
                 prefs.lastSync = System.currentTimeMillis()
+                val cameraCount = working.values.count { it.camera }
+                prefs.syncReport = report.text(working.size, cameraCount)
                 return
             }
         }
     }
 
-    private fun toEntry(item: JSONObject): Entry? {
-        if (item.has("deleted") || item.has("folder") || item.has("video")) return null
-        val fileFacet = item.optJSONObject("file") ?: return null
+    /** Decides whether an item is a photo, and if not, what kind of thing it is. */
+    private fun classify(item: JSONObject): Pair<Entry?, String> {
+        if (item.has("deleted")) return null to "deleted"
+        if (item.has("folder")) return null to "folder"
+        if (item.has("video")) return null to "video"
+        val fileFacet = item.optJSONObject("file") ?: return null to UNCLEAR
         val mime = fileFacet.optString("mimeType")
         val isImage = mime.startsWith("image/") || item.has("image") || item.has("photo")
-        if (!isImage) return null
+        if (!isImage) {
+            val ext = item.optString("name").substringAfterLast('.', "").lowercase()
+            return null to "other:" + ext.ifEmpty { mime.ifEmpty { "unknown" } }
+        }
 
         val photo = item.optJSONObject("photo")
         val takenRaw = photo?.optString("takenDateTime") ?: ""
         val taken = if (takenRaw.length >= 10 && takenRaw != "null") takenRaw.substring(0, 10) else ""
         val make = photo?.optString("cameraMake") ?: ""
         val camera = make.isNotEmpty() && make != "null"
-        return Entry(taken, camera)
+        return Entry(taken, camera) to "image"
+    }
+
+    /** Tally of what one sync saw, shown in Settings as the photo list report. */
+    private class SyncReport(val incremental: Boolean) {
+        var pages = 0
+        var items = 0
+        var unclearKept = 0
+        val imageIds = HashSet<String>()
+        private val kinds = HashMap<String, Int>()
+        private val removedKinds = HashMap<String, Int>()
+        private val samples = ArrayList<String>()
+
+        fun count(kind: String) {
+            kinds[kind] = (kinds[kind] ?: 0) + 1
+        }
+
+        fun removed(kind: String, item: JSONObject) {
+            removedKinds[kind] = (removedKinds[kind] ?: 0) + 1
+            if (samples.size < 3) samples.add(item.toString().take(500))
+        }
+
+        fun text(inList: Int, camera: Int): String {
+            val fmt = java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, java.util.Locale.UK,
+            )
+            val others = kinds.filterKeys { it.startsWith("other:") }
+            val sb = StringBuilder()
+            sb.append(if (incremental) "Update" else "Full rebuild")
+                .append(", ").append(fmt.format(java.util.Date())).append('\n')
+            sb.append("Pages from OneDrive: ").append(n(pages)).append('\n')
+            sb.append("Items listed (including repeats): ").append(n(items)).append('\n')
+            sb.append("Folders: ").append(n(kinds["folder"] ?: 0)).append('\n')
+            sb.append("Videos: ").append(n(kinds["video"] ?: 0)).append('\n')
+            sb.append("Deleted: ").append(n(kinds["deleted"] ?: 0)).append('\n')
+            sb.append("Unclear (no file details): ").append(n(kinds[UNCLEAR] ?: 0))
+                .append(", kept as before: ").append(n(unclearKept)).append('\n')
+            sb.append("Other files: ").append(n(others.values.sum()))
+            val top = others.entries.sortedByDescending { it.value }.take(8)
+            if (top.isNotEmpty()) {
+                sb.append(" (").append(top.joinToString(", ") { "${it.key.removePrefix("other:")} ${n(it.value)}" })
+                    .append(")")
+            }
+            sb.append('\n')
+            sb.append("Image listings: ").append(n(kinds["image"] ?: 0))
+                .append(", different images: ").append(n(imageIds.size)).append('\n')
+            sb.append("Photos removed again later: ").append(n(removedKinds.values.sum()))
+            if (removedKinds.isNotEmpty()) {
+                sb.append(" (").append(removedKinds.entries.joinToString(", ") { "${it.key} ${n(it.value)}" })
+                    .append(")")
+            }
+            sb.append('\n')
+            sb.append("Photos in the list now: ").append(n(inList))
+                .append(", of which from a camera: ").append(n(camera)).append('\n')
+            if (samples.isNotEmpty()) {
+                sb.append("\nExamples of removed items:\n")
+                samples.forEach { sb.append(it).append("\n\n") }
+            }
+            return sb.toString()
+        }
+
+        private fun n(v: Int) = "%,d".format(v)
     }
 
     private fun rebuild() {
@@ -147,6 +228,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     }
 
     companion object {
+        private const val UNCLEAR = "unclear"
         private const val START =
             "https://graph.microsoft.com/v1.0/me/drive/root/delta" +
                 "?\$select=id,name,file,folder,image,photo,video,deleted"
