@@ -300,7 +300,7 @@ class FrameActivity : Activity() {
         if (!prefs.autoUpdate) return
         if (System.currentTimeMillis() - prefs.lastUpdateCheck < UPDATE_EVERY_MS) return
         try {
-            Updater.checkAndInstall(this)
+            Updater.checkAndInstall(this, manual = false)
         } catch (e: Exception) {
             Log.w(TAG, "Update check failed", e)
         }

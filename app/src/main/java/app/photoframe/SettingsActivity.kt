@@ -43,7 +43,10 @@ class SettingsActivity : Activity() {
     private lateinit var accountStatus: TextView
     private lateinit var libraryStatus: TextView
     private lateinit var updateStatus: TextView
-    private lateinit var permStatus: TextView
+    private lateinit var adminButton: Button
+    private lateinit var wakeButton: Button
+    private lateinit var installButton: Button
+    private lateinit var homeButton: Button
     private var signInJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -112,12 +115,12 @@ class SettingsActivity : Activity() {
                     "off at bedtime after the tablet's normal screen timeout, so set that to 1 or 2 minutes.",
             ),
         )
-        permStatus = note("")
-        col.addView(permStatus)
-        col.addView(button("Allow instant screen-off at bedtime") { requestAdmin() })
-        col.addView(button("Allow the slideshow to wake up in the morning") {
+        adminButton = button("") { requestAdmin() }
+        col.addView(adminButton)
+        wakeButton = button("") {
             open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-        })
+        }
+        col.addView(wakeButton)
         if (Build.VERSION.SDK_INT in 31..32) {
             col.addView(button("Allow exact alarms") {
                 open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
@@ -130,13 +133,15 @@ class SettingsActivity : Activity() {
         col.addView(updateStatus)
         col.addView(toggle("Install updates automatically (checks twice a day)", p.autoUpdate) { p.autoUpdate = it })
         col.addView(button("Check for an update now") { checkForUpdate() })
-        col.addView(button("Allow Photo Frame to install updates") {
+        installButton = button("") {
             open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
-        })
+        }
+        col.addView(installButton)
 
         // Tablet
         col.addView(heading("Tablet"))
-        col.addView(button("Make Photo Frame the home screen") { open(Intent(Settings.ACTION_HOME_SETTINGS)) })
+        homeButton = button("") { open(Intent(Settings.ACTION_HOME_SETTINGS)) }
+        col.addView(homeButton)
         col.addView(button("Battery settings") { open(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) })
         col.addView(button("Open Android settings") { open(Intent(Settings.ACTION_SETTINGS)) })
         col.addView(note("Photo Frame version ${BuildConfig.VERSION_NAME}"))
@@ -175,8 +180,8 @@ class SettingsActivity : Activity() {
             p.signOutNote.isNotEmpty() -> "Not signed in. Last sign-out: ${p.signOutNote}"
             else -> "Not signed in."
         }
-        permStatus.text = permissionSummary()
-        updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}." +
+        refreshPermissionButtons()
+        updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}. ${Updater.details(this)}" +
             if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
         val count = "%,d photos available".format(app.library.size)
@@ -281,22 +286,20 @@ class SettingsActivity : Activity() {
             .show()
     }
 
-    /** Which of the frame's optional permissions are currently switched on. */
-    private fun permissionSummary(): String {
-        fun mark(on: Boolean) = if (on) "on" else "OFF"
+    /** Each permission button shows whether that permission is on; tapping it opens the setting. */
+    private fun refreshPermissionButtons() {
+        fun label(what: String, on: Boolean, offHint: String = "tap to allow") =
+            if (on) "$what: ON" else "$what: OFF ($offHint)"
         val dpm = getSystemService(DevicePolicyManager::class.java)
         val admin = dpm?.isAdminActive(ComponentName(this, AdminReceiver::class.java)) == true
-        val overlay = Settings.canDrawOverlays(this)
-        val installs = packageManager.canRequestPackageInstalls()
         val home = packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
             android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
         )?.activityInfo?.packageName == packageName
-        return "Permissions now:\n" +
-            "• Instant screen-off at bedtime: ${mark(admin)}\n" +
-            "• Wake up and restart by itself (display over other apps): ${mark(overlay)}\n" +
-            "• Install updates: ${mark(installs)}\n" +
-            "• Photo Frame is the home screen: ${if (home) "yes" else "no"}"
+        adminButton.text = label("Instant screen-off at bedtime", admin)
+        wakeButton.text = label("Wake up and restart by itself", Settings.canDrawOverlays(this))
+        installButton.text = label("Install updates", packageManager.canRequestPackageInstalls())
+        homeButton.text = if (home) "Photo Frame is the home screen: YES" else "Photo Frame is the home screen: NO (tap to change)"
     }
 
     private fun checkForUpdate() {

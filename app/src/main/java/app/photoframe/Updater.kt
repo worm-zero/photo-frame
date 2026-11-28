@@ -49,8 +49,15 @@ object Updater {
         }
     }
 
-    /** Checks for a newer build and starts installing it if there is one. Blocking. */
-    fun checkAndInstall(ctx: Context): String {
+    const val EXTRA_MANUAL = "app.photoframe.MANUAL"
+    const val EXTRA_BUILD = "app.photoframe.BUILD"
+
+    /**
+     * Checks for a newer build and starts installing it if there is one. Blocking.
+     * [manual] is true when you tapped the button; automatic checks never leave a
+     * confirmation prompt on the frame.
+     */
+    fun checkAndInstall(ctx: Context, manual: Boolean = true): String {
         val prefs = (ctx.applicationContext as FrameApp).prefs
         prefs.lastUpdateCheck = System.currentTimeMillis()
         val current = BuildConfig.VERSION_CODE
@@ -88,7 +95,7 @@ object Updater {
         }
 
         return try {
-            install(ctx, apk)
+            install(ctx, apk, release.build, manual)
             note(prefs, "Installing build ${release.build}… The slideshow will restart by itself.")
         } catch (e: Exception) {
             Log.w("PhotoFrame", "Update install failed", e)
@@ -98,7 +105,7 @@ object Updater {
         }
     }
 
-    private fun install(ctx: Context, apk: File) {
+    private fun install(ctx: Context, apk: File, build: Int, manual: Boolean) {
         val installer = ctx.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(ctx.packageName)
@@ -114,9 +121,10 @@ object Updater {
             }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                 (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
-            val result = PendingIntent.getBroadcast(
-                ctx, sessionId, Intent(ctx, UpdateReceiver::class.java), flags,
-            )
+            val callback = Intent(ctx, UpdateReceiver::class.java)
+                .putExtra(EXTRA_MANUAL, manual)
+                .putExtra(EXTRA_BUILD, build)
+            val result = PendingIntent.getBroadcast(ctx, sessionId, callback, flags)
             session.commit(result.intentSender)
         } catch (e: Exception) {
             session.abandon()
@@ -124,6 +132,27 @@ object Updater {
         } finally {
             session.close()
         }
+    }
+
+    /** Android version and which app Android records as having installed Photo Frame. */
+    fun details(ctx: Context): String {
+        val pm = ctx.packageManager
+        val installer = try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                pm.getInstallSourceInfo(ctx.packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstallerPackageName(ctx.packageName)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        val who = when (installer) {
+            null -> "unknown"
+            ctx.packageName -> "Photo Frame itself"
+            else -> installer
+        }
+        return "Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}). Installed by: $who."
     }
 
     /** Records the latest update status, shown in Settings, and returns it. */
@@ -140,6 +169,16 @@ class UpdateReceiver : BroadcastReceiver() {
         val prefs = (context.applicationContext as FrameApp).prefs
         when (val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)) {
             PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                val build = intent.getIntExtra(Updater.EXTRA_BUILD, 0)
+                if (!intent.getBooleanExtra(Updater.EXTRA_MANUAL, true)) {
+                    // Don't leave a prompt sitting on the frame: wait for you instead.
+                    Updater.note(
+                        prefs,
+                        "Build $build is ready, but Android wants you to confirm it. " +
+                            "Tap \"Check for an update now\" to install it.",
+                    )
+                    return
+                }
                 Updater.note(prefs, "Waiting for you to confirm the update on screen.")
                 val confirm = confirmIntent(intent)
                 if (confirm != null) {
