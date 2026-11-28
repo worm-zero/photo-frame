@@ -115,6 +115,8 @@ time with **Check for an update now** in settings. For this to work, the reposit
 - **First update:** Android asks you to allow Photo Frame to install apps, and to confirm the
   update.
 - **Later updates:** on Android 12 and later, they normally install without asking.
+- **Play Protect:** Google Play Protect may warn about or block an update, because the app can
+  update itself. Tap **Install anyway** if you see it.
 - **Safety:** Android only accepts an update signed with the same key as the installed app, so
   a tampered file is always rejected. That is why the signing key must stay secret.
 
