@@ -347,15 +347,27 @@ class FrameActivity : Activity() {
     }
 
     /** Cross-fades from the current photo to the new one. */
+    /**
+     * True cross-fade: the new photo fades in while the old one fades out, at the same time.
+     * (The bars beside a portrait photo are see-through, so fading only the old photo
+     * out would let the new one show through them before the fade began.)
+     */
     private fun show(bmp: Bitmap, taken: String) {
-        back.setImageBitmap(bmp)
-        back.alpha = 1f
-        front.animate().cancel()
-        front.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
-            front.setImageBitmap(bmp)
-            front.alpha = 1f
-            back.setImageDrawable(null)
+        val incoming = back
+        val outgoing = front
+        incoming.animate().cancel()
+        outgoing.animate().cancel()
+
+        incoming.setImageBitmap(bmp)
+        incoming.alpha = 0f
+        incoming.animate().alpha(1f).setDuration(FADE_MS).start()
+        outgoing.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
+            outgoing.setImageDrawable(null)
         }.start()
+
+        // The incoming view is now the one on show.
+        front = incoming
+        back = outgoing
         dateLabel.text = if (app.prefs.showDate) formatDate(taken) else ""
     }
 
