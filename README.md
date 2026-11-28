@@ -60,12 +60,17 @@ stage 2. It's then built into the app, so you won't have to type it on the table
    the *contents* of this folder (not the folder itself), including the hidden `.github` folder,
    then click **Commit**.
    - On a Mac, press Cmd+Shift+. in Finder to see hidden folders.
-3. **Wait for the build.** Click the **Actions** tab and wait about 5 minutes for the green tick.
-4. **Find the download.** Open **Releases** on the right of the repository page. Each build
+3. **Add the signing key.** Under **Settings → Secrets and variables → Actions**, add two
+   repository secrets: `KEYSTORE_PASSWORD` and `KEYSTORE_BASE64` (the signing key, base64-encoded).
+   The key is never stored in the code. Every build must use the same key, or updates won't
+   install over the previous version.
+4. **Wait for the build.** Click the **Actions** tab and wait about 5 minutes for the green tick.
+5. **Find the download.** Open **Releases** on the right of the repository page. Each build
    shows up there as `PhotoFrame-N.apk`.
 
-Each time the code changes, GitHub builds a new version. Installing it over the old one
-keeps your settings and sign-in.
+Each time the code changes, GitHub builds a new version. The app checks for new builds twice
+a day and installs them itself (see *Updates* below). Installing one by hand over the old one
+also keeps your settings and sign-in.
 
 ### 3. Install it on the tablet
 
@@ -100,6 +105,18 @@ keeps your settings and sign-in.
   power cut. You can switch back in Android settings at any time.
 
 ---
+
+## Updates
+
+The app checks this repository's latest GitHub release twice a day, and you can check at any
+time with **Check for an update now** in settings. For this to work, the repository must be
+**public**, because the tablet has no GitHub sign-in.
+
+- **First update:** Android asks you to allow Photo Frame to install apps, and to confirm the
+  update.
+- **Later updates:** on Android 12 and later, they normally install without asking.
+- **Safety:** Android only accepts an update signed with the same key as the installed app, so
+  a tampered file is always rejected. That is why the signing key must stay secret.
 
 ## Good to know
 

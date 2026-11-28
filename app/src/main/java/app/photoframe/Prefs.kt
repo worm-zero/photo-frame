@@ -67,6 +67,20 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("cameraOnly", false)
         set(v) { sp.edit().putBoolean("cameraOnly", v).apply() }
 
+    // App updates
+    var autoUpdate: Boolean
+        get() = sp.getBoolean("autoUpdate", true)
+        set(v) { sp.edit().putBoolean("autoUpdate", v).apply() }
+    var lastUpdateCheck: Long
+        get() = sp.getLong("lastUpdateCheck", 0L)
+        set(v) { sp.edit().putLong("lastUpdateCheck", v).apply() }
+    var updateNote: String
+        get() = sp.getString("updateNote", "") ?: ""
+        set(v) { sp.edit().putString("updateNote", v).commit() }
+    var lastSeenBuild: Int
+        get() = sp.getInt("lastSeenBuild", 0)
+        set(v) { sp.edit().putInt("lastSeenBuild", v).apply() }
+
     // Slideshow
     var intervalSec: Int
         get() = sp.getInt("intervalSec", 60)

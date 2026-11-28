@@ -5,3 +5,7 @@ local.properties
 .idea/
 *.iml
 .DS_Store
+
+# Signing keys are kept in GitHub secrets, never in the code
+*.keystore
+*.jks

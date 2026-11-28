@@ -276,6 +276,7 @@ class FrameActivity : Activity() {
                         delay(10_000)
                     }
                     maybeRefreshLibrary()
+                    maybeCheckForUpdate()
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: NotSignedInException) {
@@ -293,6 +294,18 @@ class FrameActivity : Activity() {
     }
 
     /** Picks up new photos every few hours. */
+    /** Twice a day, looks for a newer build of the app and installs it. */
+    private fun maybeCheckForUpdate() {
+        val prefs = app.prefs
+        if (!prefs.autoUpdate) return
+        if (System.currentTimeMillis() - prefs.lastUpdateCheck < UPDATE_EVERY_MS) return
+        try {
+            Updater.checkAndInstall(this)
+        } catch (e: Exception) {
+            Log.w(TAG, "Update check failed", e)
+        }
+    }
+
     private fun maybeRefreshLibrary() {
         val now = System.currentTimeMillis()
         if (now < nextSyncAttempt) return
@@ -430,5 +443,6 @@ class FrameActivity : Activity() {
         private const val TRAIL_MAX = 50
         private const val FADE_MS = 1500L
         private const val SYNC_EVERY_MS = 6 * 60 * 60 * 1000L
+        private const val UPDATE_EVERY_MS = 12 * 60 * 60 * 1000L
     }
 }

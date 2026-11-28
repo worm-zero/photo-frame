@@ -6,6 +6,10 @@ plugins {
 // GitHub numbers each build; using it as the version lets each new build install over the last.
 val buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
 val clientId = (project.findProperty("photoframe.clientId") as String?)?.trim() ?: ""
+// Where the app looks for updates: this repository's GitHub releases.
+val updateRepo = System.getenv("GITHUB_REPOSITORY") ?: "worm-zero/photo-frame"
+// The signing key is restored from GitHub secrets by the build workflow.
+val keystorePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
 
 android {
     namespace = "app.photoframe"
@@ -18,16 +22,17 @@ android {
         versionCode = buildNumber
         versionName = "1.0.$buildNumber"
         buildConfigField("String", "DEFAULT_CLIENT_ID", "\"$clientId\"")
+        buildConfigField("String", "UPDATE_REPO", "\"$updateRepo\"")
     }
 
-    // A fixed key, kept in the (private) repository, so updates install over the
-    // previous version without losing the OneDrive sign-in.
+    // One fixed key for every build, so updates install over the previous version
+    // without losing the OneDrive sign-in. It is kept as a GitHub secret, never in the code.
     signingConfigs {
         create("frame") {
             storeFile = file("frame.keystore")
-            storePassword = "photoframe"
+            storePassword = keystorePassword
             keyAlias = "frame"
-            keyPassword = "photoframe"
+            keyPassword = keystorePassword
         }
     }
 

@@ -42,6 +42,7 @@ class SettingsActivity : Activity() {
     private lateinit var intervalField: EditText
     private lateinit var accountStatus: TextView
     private lateinit var libraryStatus: TextView
+    private lateinit var updateStatus: TextView
     private var signInJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -120,6 +121,16 @@ class SettingsActivity : Activity() {
             })
         }
 
+        // App updates
+        col.addView(heading("App updates"))
+        updateStatus = note("")
+        col.addView(updateStatus)
+        col.addView(toggle("Install updates automatically (checks twice a day)", p.autoUpdate) { p.autoUpdate = it })
+        col.addView(button("Check for an update now") { checkForUpdate() })
+        col.addView(button("Allow Photo Frame to install updates") {
+            open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+        })
+
         // Tablet
         col.addView(heading("Tablet"))
         col.addView(button("Make Photo Frame the home screen") { open(Intent(Settings.ACTION_HOME_SETTINGS)) })
@@ -154,13 +165,15 @@ class SettingsActivity : Activity() {
                 val renewed = if (p.lastRenewed > 0) {
                     " Sign-in renewed ${p.renewals} time(s), last on ${when_.format(Date(p.lastRenewed))}."
                 } else {
-                    ""
+                    " Sign-in not renewed yet (it renews about once an hour)."
                 }
                 "Signed in to OneDrive.$renewed"
             }
             p.signOutNote.isNotEmpty() -> "Not signed in. Last sign-out: ${p.signOutNote}"
             else -> "Not signed in."
         }
+        updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}." +
+            if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
         val count = "%,d photos available".format(app.library.size)
         libraryStatus.text = if (last > 0) {
@@ -263,6 +276,14 @@ class SettingsActivity : Activity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    private fun checkForUpdate() {
+        updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}.\nChecking GitHub for a newer build…"
+        scope.launch {
+            withContext(Dispatchers.IO) { Updater.checkAndInstall(this@SettingsActivity) }
+            refreshStatus()
+        }
     }
 
     private fun requestAdmin() {
