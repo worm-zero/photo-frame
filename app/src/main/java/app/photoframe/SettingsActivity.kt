@@ -43,6 +43,7 @@ class SettingsActivity : Activity() {
     private lateinit var accountStatus: TextView
     private lateinit var libraryStatus: TextView
     private lateinit var updateStatus: TextView
+    private lateinit var permStatus: TextView
     private var signInJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -111,6 +112,8 @@ class SettingsActivity : Activity() {
                     "off at bedtime after the tablet's normal screen timeout, so set that to 1 or 2 minutes.",
             ),
         )
+        permStatus = note("")
+        col.addView(permStatus)
         col.addView(button("Allow instant screen-off at bedtime") { requestAdmin() })
         col.addView(button("Allow the slideshow to wake up in the morning") {
             open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
@@ -172,6 +175,7 @@ class SettingsActivity : Activity() {
             p.signOutNote.isNotEmpty() -> "Not signed in. Last sign-out: ${p.signOutNote}"
             else -> "Not signed in."
         }
+        permStatus.text = permissionSummary()
         updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}." +
             if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
@@ -275,6 +279,24 @@ class SettingsActivity : Activity() {
             }
             .setNegativeButton("Close", null)
             .show()
+    }
+
+    /** Which of the frame's optional permissions are currently switched on. */
+    private fun permissionSummary(): String {
+        fun mark(on: Boolean) = if (on) "on" else "OFF"
+        val dpm = getSystemService(DevicePolicyManager::class.java)
+        val admin = dpm?.isAdminActive(ComponentName(this, AdminReceiver::class.java)) == true
+        val overlay = Settings.canDrawOverlays(this)
+        val installs = packageManager.canRequestPackageInstalls()
+        val home = packageManager.resolveActivity(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY,
+        )?.activityInfo?.packageName == packageName
+        return "Permissions now:\n" +
+            "• Instant screen-off at bedtime: ${mark(admin)}\n" +
+            "• Wake up and restart by itself (display over other apps): ${mark(overlay)}\n" +
+            "• Install updates: ${mark(installs)}\n" +
+            "• Photo Frame is the home screen: ${if (home) "yes" else "no"}"
     }
 
     private fun checkForUpdate() {
