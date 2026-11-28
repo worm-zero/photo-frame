@@ -280,8 +280,9 @@ class SettingsActivity : Activity() {
     private fun checkForUpdate() {
         updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}.\nChecking GitHub for a newer build…"
         scope.launch {
-            withContext(Dispatchers.IO) { Updater.checkAndInstall(this@SettingsActivity) }
+            val result = withContext(Dispatchers.IO) { Updater.checkAndInstall(this@SettingsActivity) }
             refreshStatus()
+            toast(result)
         }
     }
 
