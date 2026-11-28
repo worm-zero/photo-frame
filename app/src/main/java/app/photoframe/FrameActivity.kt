@@ -1,0 +1,366 @@
+package app.photoframe
+
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+/**
+ * The slideshow. Tap to skip to the next photo; long-press for settings.
+ *
+ * While one photo is on screen, the next is already downloaded and decoded, so changes are
+ * instant. A separate background loop keeps a few more downloaded ahead.
+ */
+class FrameActivity : Activity() {
+
+    private data class Loaded(val photo: PhotoQueue.Photo, val bitmap: Bitmap)
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var app: FrameApp
+
+    private lateinit var front: ImageView
+    private lateinit var back: ImageView
+    private lateinit var dateLabel: TextView
+    private lateinit var status: TextView
+
+    private var slideshow: Job? = null
+    private var prefetcher: Job? = null
+    private var skip = CompletableDeferred<Unit>()
+    private var wasDaytime: Boolean? = null
+    private var lastReschedule = 0L
+    private var openedSetup = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        app = application as FrameApp
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        back = newImageView()
+        front = newImageView()
+        root.addView(back)
+        root.addView(front)
+
+        dateLabel = TextView(this).apply {
+            setTextColor(0xDDFFFFFF.toInt())
+            textSize = 18f
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            setPadding(dp(16), dp(16), dp(24), dp(16))
+        }
+        root.addView(
+            dateLabel,
+            FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END),
+        )
+
+        status = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            gravity = Gravity.CENTER
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+        }
+        root.addView(status, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
+
+        root.setOnClickListener { if (skip.isActive) skip.complete(Unit) }
+        root.setOnLongClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+            true
+        }
+        setContentView(root)
+
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
+
+        val m = resources.displayMetrics
+        app.queue.boxSize = maxOf(m.widthPixels, m.heightPixels).coerceIn(1024, 2560)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        hideSystemBars()
+        val scale = if (app.prefs.fillScreen) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+        front.scaleType = scale
+        back.scaleType = scale
+        if (!app.prefs.showDate) dateLabel.text = ""
+        handler.post(tick)
+        startSlideshow()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        handler.removeCallbacks(tick)
+        slideshow?.cancel()
+        prefetcher?.cancel()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        scope.cancel()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    // ---- Slideshow ----
+
+    private fun startSlideshow() {
+        slideshow?.cancel()
+        if (app.prefs.clientId.isBlank() || !app.auth.isSignedIn) {
+            status.text = "Photo Frame isn't connected to OneDrive yet.\nLong-press anywhere to open settings."
+            if (!openedSetup) {
+                openedSetup = true
+                startActivity(Intent(this, SettingsActivity::class.java))
+            }
+            return
+        }
+        slideshow = scope.launch {
+            ensureLibrary()
+            startPrefetcher()
+            var upcoming = async(Dispatchers.IO) { loadNext() }
+            while (isActive) {
+                val loaded = upcoming.await()
+                if (loaded == null) {
+                    status.text = if (app.library.total == 0) {
+                        "No photos found in OneDrive yet."
+                    } else {
+                        "Getting photos ready…"
+                    }
+                    delay(5_000)
+                    upcoming = async(Dispatchers.IO) { loadNext() }
+                    continue
+                }
+                show(loaded)
+                status.text = ""
+                launch(Dispatchers.IO) { app.queue.markShown(loaded.photo) }
+                // Preload and decode the next photo while this one is on screen.
+                upcoming = async(Dispatchers.IO) { loadNext() }
+                skip = CompletableDeferred()
+                withTimeoutOrNull(app.prefs.intervalSec.coerceAtLeast(5) * 1000L) { skip.await() }
+            }
+        }
+    }
+
+    private suspend fun ensureLibrary() {
+        if (app.library.total > 0) return
+        status.text = "Finding the photos in your OneDrive…"
+        while (currentCoroutineContext().isActive) {
+            try {
+                withContext(Dispatchers.IO) {
+                    app.library.sync { n ->
+                        runOnUiThread {
+                            status.text = "Finding the photos in your OneDrive…\n%,d found so far".format(n)
+                        }
+                    }
+                }
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: NotSignedInException) {
+                status.text = "Signed out of OneDrive.\nLong-press anywhere to sign in again."
+                return
+            } catch (e: Exception) {
+                Log.w(TAG, "Photo list sync failed", e)
+                status.text = "Couldn't reach OneDrive. Trying again shortly…"
+                delay(30_000)
+            }
+        }
+    }
+
+    private fun startPrefetcher() {
+        if (prefetcher?.isActive == true) return
+        prefetcher = scope.launch(Dispatchers.IO) {
+            var backoff = 5_000L
+            while (isActive) {
+                try {
+                    if (app.queue.readyCount >= READY_AHEAD) {
+                        delay(2_000)
+                    } else if (app.queue.prefetchOne()) {
+                        backoff = 5_000L
+                    } else {
+                        delay(10_000)
+                    }
+                    maybeRefreshLibrary()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: NotSignedInException) {
+                    withContext(Dispatchers.Main) {
+                        status.text = "Signed out of OneDrive.\nLong-press anywhere to sign in again."
+                    }
+                    delay(60_000)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Download failed", e)
+                    delay(backoff)
+                    backoff = (backoff * 2).coerceAtMost(300_000L)
+                }
+            }
+        }
+    }
+
+    /** Picks up new photos every few hours. */
+    private fun maybeRefreshLibrary() {
+        val prefs = app.prefs
+        if (System.currentTimeMillis() - prefs.lastSync < SYNC_EVERY_MS) return
+        try {
+            app.library.sync()
+        } catch (e: Exception) {
+            Log.w(TAG, "Background sync failed", e)
+            prefs.lastSync = System.currentTimeMillis() - SYNC_EVERY_MS + 30 * 60_000L // retry in 30 min
+        }
+    }
+
+    private fun loadNext(): Loaded? {
+        repeat(3) {
+            val photo = app.queue.next() ?: return null
+            val bmp = decodeForScreen(photo.file)
+            if (bmp != null) return Loaded(photo, bmp)
+            photo.file.delete()
+        }
+        return null
+    }
+
+    private fun decodeForScreen(f: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.path, bounds)
+        if (bounds.outWidth <= 0) return null
+        val target = app.queue.boxSize
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= target) sample *= 2
+        return BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    /** Cross-fades from the current photo to the new one. */
+    private fun show(loaded: Loaded) {
+        val bmp = loaded.bitmap
+        back.setImageBitmap(bmp)
+        back.alpha = 1f
+        front.animate().cancel()
+        front.animate().alpha(0f).setDuration(FADE_MS).withEndAction {
+            front.setImageBitmap(bmp)
+            front.alpha = 1f
+            back.setImageDrawable(null)
+        }.start()
+        dateLabel.text = if (app.prefs.showDate) formatDate(loaded.photo.taken) else ""
+    }
+
+    private fun formatDate(iso: String): String {
+        if (iso.length < 10) return ""
+        return try {
+            val d = SimpleDateFormat("yyyy-MM-dd", Locale.UK).parse(iso) ?: return ""
+            SimpleDateFormat("d MMMM yyyy", Locale.UK).format(d)
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    // ---- Screen schedule ----
+
+    private val tick = object : Runnable {
+        override fun run() {
+            applySchedule()
+            handler.postDelayed(this, 30_000L)
+        }
+    }
+
+    private fun applySchedule() {
+        val now = System.currentTimeMillis()
+        if (now - lastReschedule > 3_600_000L) { // also copes with clock changes
+            Scheduler.scheduleNextWake(this)
+            lastReschedule = now
+        }
+        val day = Scheduler.isDaytime(app.prefs)
+        if (day) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        if (wasDaytime == true && !day) goToSleep()
+        wasDaytime = day
+    }
+
+    /** At bedtime: switch off now if allowed, otherwise the normal screen timeout does it. */
+    private fun goToSleep() {
+        val dpm = getSystemService(DevicePolicyManager::class.java) ?: return
+        val admin = ComponentName(this, AdminReceiver::class.java)
+        if (dpm.isAdminActive(admin)) {
+            try {
+                dpm.lockNow()
+            } catch (e: SecurityException) {
+                Log.w(TAG, "lockNow refused", e)
+            }
+        }
+    }
+
+    // ---- Helpers ----
+
+    private fun newImageView() = ImageView(this).apply {
+        scaleType = ImageView.ScaleType.FIT_CENTER
+        layoutParams = FrameLayout.LayoutParams(MATCH, MATCH)
+    }
+
+    private fun hideSystemBars() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                )
+        }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val TAG = "PhotoFrame"
+        private const val MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+        private const val READY_AHEAD = 3
+        private const val FADE_MS = 1500L
+        private const val SYNC_EVERY_MS = 6 * 60 * 60 * 1000L
+    }
+}

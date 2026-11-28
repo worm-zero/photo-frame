@@ -1,0 +1,306 @@
+package app.photoframe
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.TimePickerDialog
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.view.View
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+
+class SettingsActivity : Activity() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private lateinit var app: FrameApp
+    private lateinit var clientField: EditText
+    private lateinit var intervalField: EditText
+    private lateinit var accountStatus: TextView
+    private lateinit var libraryStatus: TextView
+    private var signInJob: Job? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        app = application as FrameApp
+        val p = app.prefs
+
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(16), dp(24), dp(48))
+        }
+        setContentView(ScrollView(this).apply { addView(col) })
+
+        // OneDrive
+        col.addView(heading("OneDrive"))
+        col.addView(label("Application (client) ID from your Microsoft app registration"))
+        clientField = EditText(this).apply {
+            isSingleLine = true
+            hint = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+            setText(p.clientId)
+        }
+        col.addView(clientField)
+        accountStatus = note("")
+        col.addView(accountStatus)
+        col.addView(button("Sign in to OneDrive") {
+            p.clientId = clientField.text.toString()
+            signIn()
+        })
+        col.addView(button("Sign out") {
+            app.auth.signOut()
+            refreshStatus()
+        })
+        libraryStatus = note("")
+        col.addView(libraryStatus)
+        col.addView(button("Check for new photos now") { syncNow(fromScratch = false) })
+        col.addView(button("Rebuild the photo list from scratch") { syncNow(fromScratch = true) })
+        col.addView(toggle("Camera photos only (skips screenshots, downloads and saved images)", p.cameraOnly) {
+            p.cameraOnly = it
+            refreshStatus()
+        })
+
+        // Slideshow
+        col.addView(heading("Slideshow"))
+        col.addView(label("Seconds per photo"))
+        intervalField = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText(p.intervalSec.toString())
+        }
+        col.addView(intervalField)
+        col.addView(toggle("Fill the screen (crops the edges of some photos)", p.fillScreen) { p.fillScreen = it })
+        col.addView(toggle("Show the date each photo was taken", p.showDate) { p.showDate = it })
+
+        // Schedule
+        col.addView(heading("Screen schedule"))
+        col.addView(toggle("Turn the screen off overnight", p.scheduleEnabled) {
+            p.scheduleEnabled = it
+            Scheduler.scheduleNextWake(this)
+        })
+        col.addView(timeButton("Screen on at", { p.onMinutes }) { p.onMinutes = it })
+        col.addView(timeButton("Screen off at", { p.offMinutes }) { p.offMinutes = it })
+        col.addView(
+            note(
+                "For the morning wake-up to work, set the tablet's screen lock to None " +
+                    "(Android settings > Security). Without instant screen-off, the screen goes " +
+                    "off at bedtime after the tablet's normal screen timeout, so set that to 1 or 2 minutes.",
+            ),
+        )
+        col.addView(button("Allow instant screen-off at bedtime") { requestAdmin() })
+        col.addView(button("Allow the slideshow to wake up in the morning") {
+            open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        })
+        if (Build.VERSION.SDK_INT in 31..32) {
+            col.addView(button("Allow exact alarms") {
+                open(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName")))
+            })
+        }
+
+        // Tablet
+        col.addView(heading("Tablet"))
+        col.addView(button("Make Photo Frame the home screen") { open(Intent(Settings.ACTION_HOME_SETTINGS)) })
+        col.addView(button("Battery settings") { open(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) })
+        col.addView(button("Open Android settings") { open(Intent(Settings.ACTION_SETTINGS)) })
+        col.addView(note("Photo Frame version ${BuildConfig.VERSION_NAME}"))
+        col.addView(button("Back to the slideshow") { finish() })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshStatus()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        app.prefs.clientId = clientField.text.toString()
+        intervalField.text.toString().toIntOrNull()?.let { app.prefs.intervalSec = it.coerceIn(5, 3600) }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        scope.cancel()
+    }
+
+    private fun refreshStatus() {
+        accountStatus.text = when {
+            app.prefs.clientId.isBlank() -> "Not set up: paste the client ID above, then sign in."
+            app.auth.isSignedIn -> "Signed in to OneDrive."
+            else -> "Not signed in."
+        }
+        val last = app.prefs.lastSync
+        val count = "%,d photos available".format(app.library.size)
+        libraryStatus.text = if (last > 0) {
+            val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.UK)
+            "$count. List last updated ${fmt.format(Date(last))}."
+        } else {
+            "$count."
+        }
+    }
+
+    private fun signIn() {
+        if (app.prefs.clientId.isBlank()) {
+            toast("Paste the Application (client) ID first.")
+            return
+        }
+        signInJob?.cancel()
+        val message = TextView(this).apply {
+            textSize = 18f
+            setPadding(dp(24), dp(16), dp(24), dp(8))
+            text = "Contacting Microsoft…"
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Sign in to OneDrive")
+            .setView(message)
+            .setNegativeButton("Close") { _, _ -> signInJob?.cancel() }
+            .setCancelable(false)
+            .show()
+
+        signInJob = scope.launch {
+            try {
+                val dc = withContext(Dispatchers.IO) { app.auth.startDeviceCode() }
+                message.text = "On your phone or computer, go to\n\n${dc.verificationUri}\n\n" +
+                    "and enter this code:\n\n${dc.userCode}\n\n" +
+                    "Then sign in with your personal Microsoft account and allow access."
+                var waitMs = dc.intervalSec * 1000L
+                while (isActive && System.currentTimeMillis() < dc.expiresAt) {
+                    delay(waitMs)
+                    when (withContext(Dispatchers.IO) { app.auth.poll(dc) }) {
+                        Auth.Poll.DONE -> {
+                            dialog.dismiss()
+                            toast("Signed in")
+                            refreshStatus()
+                            return@launch
+                        }
+                        Auth.Poll.SLOW_DOWN -> waitMs += 5_000L
+                        Auth.Poll.PENDING -> Unit
+                    }
+                }
+                message.text = "The code has expired. Close this and try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message.text = "Sign-in failed:\n\n${e.message}"
+            }
+        }
+    }
+
+    private fun syncNow(fromScratch: Boolean) {
+        if (!app.auth.isSignedIn) {
+            toast("Sign in first.")
+            return
+        }
+        if (fromScratch) app.prefs.deltaLink = null
+        libraryStatus.text = "Updating the photo list…"
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    app.library.sync { n ->
+                        runOnUiThread { libraryStatus.text = "Updating the photo list… %,d photos".format(n) }
+                    }
+                }
+                refreshStatus()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                libraryStatus.text = "Update failed: ${e.message}"
+            }
+        }
+    }
+
+    private fun requestAdmin() {
+        val intent = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, ComponentName(this, AdminReceiver::class.java))
+            .putExtra(
+                DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                "Lets Photo Frame switch the screen off at your chosen bedtime.",
+            )
+        open(intent)
+    }
+
+    // ---- Small UI helpers ----
+
+    private fun open(intent: Intent) {
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            toast("This tablet doesn't offer that setting.")
+        }
+    }
+
+    private fun heading(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 22f
+        setTypeface(typeface, Typeface.BOLD)
+        setPadding(0, dp(28), 0, dp(8))
+    }
+
+    private fun label(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 15f
+        setPadding(0, dp(8), 0, 0)
+    }
+
+    private fun note(text: String) = TextView(this).apply {
+        this.text = text
+        textSize = 14f
+        alpha = 0.8f
+        setPadding(0, dp(8), 0, dp(8))
+    }
+
+    private fun button(text: String, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        setOnClickListener { onClick() }
+    }
+
+    private fun toggle(text: String, checked: Boolean, onChange: (Boolean) -> Unit) = Switch(this).apply {
+        this.text = text
+        textSize = 16f
+        isChecked = checked
+        setPadding(0, dp(12), 0, dp(12))
+        setOnCheckedChangeListener { _, value -> onChange(value) }
+    }
+
+    private fun timeButton(caption: String, get: () -> Int, set: (Int) -> Unit): View {
+        val b = Button(this).apply { isAllCaps = false }
+        fun refresh() {
+            b.text = "%s %02d:%02d".format(caption, get() / 60, get() % 60)
+        }
+        refresh()
+        b.setOnClickListener {
+            TimePickerDialog(this, { _, hour, minute ->
+                set(hour * 60 + minute)
+                refresh()
+                Scheduler.scheduleNextWake(this)
+            }, get() / 60, get() % 60, true).show()
+        }
+        return b
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+}
