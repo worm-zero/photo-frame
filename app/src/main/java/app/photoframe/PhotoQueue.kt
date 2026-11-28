@@ -70,11 +70,14 @@ class PhotoQueue(
         return Photo("", f, f.name.substringAfter('~', "").removeSuffix(".jpg"))
     }
 
-    /** Called once a photo is on screen: remember it, and keep it for offline use. */
-    fun markShown(p: Photo) {
-        if (p.id.isEmpty()) return // already in the offline store
+    /**
+     * Called once a photo is on screen: remember it, and keep it for offline use.
+     * Returns the photo as now stored, so it can be shown again when going back.
+     */
+    fun markShown(p: Photo): Photo {
+        if (p.id.isEmpty()) return p // already in the offline store
         prefs.addRecent(p.id)
-        try {
+        return try {
             val dest = File(historyDir, p.file.name)
             if (!p.file.renameTo(dest)) {
                 p.file.copyTo(dest, overwrite = true)
@@ -82,8 +85,9 @@ class PhotoQueue(
             }
             dest.setLastModified(System.currentTimeMillis())
             trimHistory()
+            Photo(p.id, dest, p.taken)
         } catch (_: Exception) {
-            // The file may have been cleared away meanwhile; nothing to keep.
+            p // the file may have been cleared away meanwhile
         }
     }
 

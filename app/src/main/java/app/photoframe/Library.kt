@@ -96,7 +96,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                         when {
                             entry != null -> {
                                 working[id] = entry
-                                report.imageIds.add(id)
+                                if (report.imageIds.add(id)) report.countType(item)
                             }
                             // Listed again without enough detail to judge: keep what we had.
                             kind == UNCLEAR && working.containsKey(id) -> report.unclearKept++
@@ -178,8 +178,22 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         private val removedKinds = HashMap<String, Int>()
         private val samples = ArrayList<String>()
 
+        private val imageTypes = HashMap<String, Int>()
+
         fun count(kind: String) {
             kinds[kind] = (kinds[kind] ?: 0) + 1
+        }
+
+        fun countType(item: JSONObject) {
+            val ext = item.optString("name").substringAfterLast('.', "").lowercase()
+            val type = when (ext) {
+                "jpeg", "jpe" -> "jpg"
+                "heif" -> "heic"
+                "tif" -> "tiff"
+                "" -> item.optJSONObject("file")?.optString("mimeType")?.removePrefix("image/") ?: "unknown"
+                else -> ext
+            }
+            imageTypes[type] = (imageTypes[type] ?: 0) + 1
         }
 
         fun removed(kind: String, item: JSONObject) {
@@ -222,6 +236,12 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
             sb.append('\n')
             sb.append("Photos in the list now: ").append(n(inList))
                 .append(", of which from a camera: ").append(n(camera)).append('\n')
+            if (imageTypes.isNotEmpty()) {
+                sb.append("File types found in this scan: ")
+                    .append(imageTypes.entries.sortedByDescending { it.value }
+                        .joinToString(", ") { "${it.key} ${n(it.value)}" })
+                    .append('\n')
+            }
             if (samples.isNotEmpty()) {
                 sb.append("\nExamples of removed items:\n")
                 samples.forEach { sb.append(it).append("\n\n") }

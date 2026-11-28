@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -59,7 +60,13 @@ class FrameActivity : Activity() {
 
     private var slideshow: Job? = null
     private var prefetcher: Job? = null
-    private var skip = CompletableDeferred<Unit>()
+    /** Completed by a tap: -1 to go back, +1 to go forward. */
+    private var nav = CompletableDeferred<Int>()
+    private var lastTouchX = 0f
+
+    /** Photos already shown, oldest first, and which one is on screen now. */
+    private val trail = ArrayList<PhotoQueue.Photo>()
+    private var pos = -1
     private var wasDaytime: Boolean? = null
     private var lastReschedule = 0L
     private var nextSyncAttempt = 0L
@@ -95,7 +102,15 @@ class FrameActivity : Activity() {
         }
         root.addView(status, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.CENTER))
 
-        root.setOnClickListener { if (skip.isActive) skip.complete(Unit) }
+        // Tap the left third to go back, anywhere else to go forward.
+        root.setOnTouchListener { _, e ->
+            if (e.actionMasked == MotionEvent.ACTION_DOWN) lastTouchX = e.x
+            false
+        }
+        root.setOnClickListener { v ->
+            val direction = if (lastTouchX < v.width / 3f) -1 else 1
+            if (nav.isActive) nav.complete(direction)
+        }
         root.setOnLongClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
             true
@@ -155,27 +170,66 @@ class FrameActivity : Activity() {
             ensureLibrary()
             startPrefetcher()
             var upcoming = async(Dispatchers.IO) { loadNext() }
+            var direction = 1
             while (isActive) {
-                val loaded = upcoming.await()
-                if (loaded == null) {
-                    status.text = if (app.library.total == 0) {
-                        "No photos found in OneDrive yet."
-                    } else {
-                        "Getting photos ready…"
+                var shown = false
+                if (direction < 0) {
+                    // Back through photos already shown. At the oldest one, stay put.
+                    while (!shown && pos > 0) shown = showFromTrail(pos - 1)
+                } else {
+                    // Forward: retrace the trail first (after going back), then new photos.
+                    while (!shown && pos < trail.size - 1) shown = showFromTrail(pos + 1)
+                    if (!shown) {
+                        val loaded = upcoming.await()
+                        if (loaded == null) {
+                            status.text = if (app.library.total == 0) {
+                                "No photos found in OneDrive yet."
+                            } else {
+                                "Getting photos ready…"
+                            }
+                            delay(5_000)
+                            upcoming = async(Dispatchers.IO) { loadNext() }
+                            continue
+                        }
+                        show(loaded.bitmap, loaded.photo.taken)
+                        status.text = ""
+                        val kept = withContext(Dispatchers.IO) { app.queue.markShown(loaded.photo) }
+                        trail.add(kept)
+                        while (trail.size > TRAIL_MAX) trail.removeAt(0)
+                        pos = trail.size - 1
+                        // Preload and decode the next photo while this one is on screen.
+                        upcoming = async(Dispatchers.IO) { loadNext() }
                     }
-                    delay(5_000)
-                    upcoming = async(Dispatchers.IO) { loadNext() }
-                    continue
                 }
-                show(loaded)
-                status.text = ""
-                launch(Dispatchers.IO) { app.queue.markShown(loaded.photo) }
-                // Preload and decode the next photo while this one is on screen.
-                upcoming = async(Dispatchers.IO) { loadNext() }
-                skip = CompletableDeferred()
-                withTimeoutOrNull(app.prefs.intervalSec.coerceAtLeast(5) * 1000L) { skip.await() }
+                // Wait for the interval, or a tap. A tap restarts the timer.
+                nav = CompletableDeferred()
+                direction = withTimeoutOrNull(app.prefs.intervalSec.coerceAtLeast(5) * 1000L) {
+                    nav.await()
+                } ?: 1
             }
         }
+    }
+
+    /** Shows an earlier photo from the trail. If its file has gone, drops it and returns false. */
+    private suspend fun showFromTrail(index: Int): Boolean {
+        val p = trail[index]
+        val bmp = withContext(Dispatchers.IO) {
+            try {
+                decodeForScreen(p.file)
+            } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+        }
+        if (bmp == null) {
+            trail.removeAt(index)
+            if (index < pos) pos--
+            return false
+        }
+        pos = index
+        show(bmp, p.taken)
+        return true
     }
 
     private suspend fun ensureLibrary() {
@@ -280,8 +334,7 @@ class FrameActivity : Activity() {
     }
 
     /** Cross-fades from the current photo to the new one. */
-    private fun show(loaded: Loaded) {
-        val bmp = loaded.bitmap
+    private fun show(bmp: Bitmap, taken: String) {
         back.setImageBitmap(bmp)
         back.alpha = 1f
         front.animate().cancel()
@@ -290,7 +343,7 @@ class FrameActivity : Activity() {
             front.alpha = 1f
             back.setImageDrawable(null)
         }.start()
-        dateLabel.text = if (app.prefs.showDate) formatDate(loaded.photo.taken) else ""
+        dateLabel.text = if (app.prefs.showDate) formatDate(taken) else ""
     }
 
     private fun formatDate(iso: String): String {
@@ -374,6 +427,7 @@ class FrameActivity : Activity() {
         private const val MATCH = android.view.ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
         private const val READY_AHEAD = 3
+        private const val TRAIL_MAX = 50
         private const val FADE_MS = 1500L
         private const val SYNC_EVERY_MS = 6 * 60 * 60 * 1000L
     }
