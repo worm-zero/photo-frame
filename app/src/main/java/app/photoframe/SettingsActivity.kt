@@ -43,6 +43,8 @@ class SettingsActivity : Activity() {
     private lateinit var accountStatus: TextView
     private lateinit var libraryStatus: TextView
     private lateinit var updateStatus: TextView
+    private lateinit var signInButton: Button
+    private lateinit var signOutButton: Button
     private lateinit var adminButton: Button
     private lateinit var wakeButton: Button
     private lateinit var installButton: Button
@@ -71,14 +73,16 @@ class SettingsActivity : Activity() {
         col.addView(clientField)
         accountStatus = note("")
         col.addView(accountStatus)
-        col.addView(button("Sign in to OneDrive") {
+        signInButton = button("") {
             p.clientId = clientField.text.toString()
             signIn()
-        })
-        col.addView(button("Sign out") {
+        }
+        col.addView(signInButton)
+        signOutButton = button("Sign out of OneDrive") {
             app.auth.signOut()
             refreshStatus()
-        })
+        }
+        col.addView(signOutButton)
         libraryStatus = note("")
         col.addView(libraryStatus)
         col.addView(button("Check for new photos now") { syncNow(fromScratch = false) })
@@ -181,6 +185,9 @@ class SettingsActivity : Activity() {
             else -> "Not signed in."
         }
         refreshPermissionButtons()
+        val signedIn = app.auth.isSignedIn
+        signInButton.text = if (signedIn) "Signed in to OneDrive (tap to sign in again)" else "Sign in to OneDrive"
+        signOutButton.visibility = if (signedIn) View.VISIBLE else View.GONE
         updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}. ${Updater.details(this)}" +
             if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
