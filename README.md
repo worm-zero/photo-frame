@@ -1,12 +1,13 @@
 # Photo Frame
 
 An Android app that turns a tablet into a digital photo frame. It shows photos at random from
-your whole OneDrive photo library, always has the next photo downloaded and ready, and switches
+your OneDrive Pictures folder, always has the next photo downloaded and ready, and switches
 the screen off overnight.
 
 **What it does**
 
-- **Whole library, at random.** It builds a list of every photo in your OneDrive, then picks
+- **Your Pictures folder, at random.** It builds a list of every photo in OneDrive's Pictures
+  folder and everything beneath it (including Camera Roll), skipping screenshots. It then picks
   at random and avoids repeating recent photos. It checks for new photos every 6 hours.
 - **Preloading.** Three photos are always downloaded ahead, and the next one is decoded while
   the current one is on screen, so each change is an instant cross-fade.

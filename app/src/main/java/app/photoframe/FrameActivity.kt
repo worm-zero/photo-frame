@@ -62,6 +62,7 @@ class FrameActivity : Activity() {
     private var skip = CompletableDeferred<Unit>()
     private var wasDaytime: Boolean? = null
     private var lastReschedule = 0L
+    private var nextSyncAttempt = 0L
     private var openedSetup = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -178,7 +179,8 @@ class FrameActivity : Activity() {
     }
 
     private suspend fun ensureLibrary() {
-        if (app.library.total > 0) return
+        val rebuild = app.library.needsRebuild
+        if (app.library.total > 0 && !rebuild) return
         status.text = "Finding the photos in your OneDrive…"
         while (currentCoroutineContext().isActive) {
             try {
@@ -188,6 +190,8 @@ class FrameActivity : Activity() {
                             status.text = "Finding the photos in your OneDrive…\n%,d found so far".format(n)
                         }
                     }
+                    // Photos stored under the old rules may no longer qualify.
+                    if (rebuild) app.queue.clearStore()
                 }
                 return
             } catch (e: CancellationException) {
@@ -197,6 +201,7 @@ class FrameActivity : Activity() {
                 return
             } catch (e: Exception) {
                 Log.w(TAG, "Photo list sync failed", e)
+                if (app.library.total > 0) return // carry on with the list we have; retried later
                 status.text = "Couldn't reach OneDrive. Trying again shortly…"
                 delay(30_000)
             }
@@ -235,22 +240,31 @@ class FrameActivity : Activity() {
 
     /** Picks up new photos every few hours. */
     private fun maybeRefreshLibrary() {
-        val prefs = app.prefs
-        if (System.currentTimeMillis() - prefs.lastSync < SYNC_EVERY_MS) return
+        val now = System.currentTimeMillis()
+        if (now < nextSyncAttempt) return
+        val rebuild = app.library.needsRebuild
+        if (!rebuild && now - app.prefs.lastSync < SYNC_EVERY_MS) return
         try {
             app.library.sync()
+            if (rebuild) app.queue.clearStore()
         } catch (e: Exception) {
             Log.w(TAG, "Background sync failed", e)
-            prefs.lastSync = System.currentTimeMillis() - SYNC_EVERY_MS + 30 * 60_000L // retry in 30 min
+            nextSyncAttempt = now + 30 * 60_000L
         }
     }
 
     private fun loadNext(): Loaded? {
-        repeat(3) {
-            val photo = app.queue.next() ?: return null
-            val bmp = decodeForScreen(photo.file)
-            if (bmp != null) return Loaded(photo, bmp)
-            photo.file.delete()
+        try {
+            repeat(3) {
+                val photo = app.queue.next() ?: return null
+                val bmp = decodeForScreen(photo.file)
+                if (bmp != null) return Loaded(photo, bmp)
+                photo.file.delete()
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Couldn't load the next photo", e)
+        } catch (e: OutOfMemoryError) {
+            Log.w(TAG, "Out of memory loading a photo", e)
         }
         return null
     }

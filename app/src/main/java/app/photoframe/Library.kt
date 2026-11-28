@@ -1,6 +1,7 @@
 package app.photoframe
 
 import android.content.Context
+import android.net.Uri
 import org.json.JSONObject
 import java.io.File
 import kotlin.random.Random
@@ -60,12 +61,14 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     /** Brings the list up to date with OneDrive. Blocking: call it off the main thread. */
     fun sync(progress: (Int) -> Unit = {}) {
         synchronized(syncLock) {
+            // A list built under older rules (e.g. the whole drive) is rebuilt from scratch.
+            if (needsRebuild) prefs.deltaLink = null
             val savedLink = prefs.deltaLink
             val incremental = savedLink != null
-            var url = savedLink ?: START
+            var url = savedLink ?: startUrl()
             val working: HashMap<String, Entry> =
                 if (incremental) synchronized(this) { HashMap(entries) } else HashMap()
-            val report = SyncReport(incremental)
+            val report = SyncReport(incremental, prefs.syncFolder)
 
             while (true) {
                 val page = try {
@@ -118,11 +121,28 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 val delta = page.optString("@odata.deltaLink")
                 if (delta.isNotEmpty()) prefs.deltaLink = delta
                 prefs.lastSync = System.currentTimeMillis()
+                prefs.syncScope = SCOPE
                 val cameraCount = working.values.count { it.camera }
                 prefs.syncReport = report.text(working.size, cameraCount)
                 return
             }
         }
+    }
+
+    /** True when the saved list was built under different rules and must be rebuilt. */
+    val needsRebuild: Boolean
+        get() = prefs.syncScope != SCOPE
+
+    /** The change feed for the Pictures folder and everything beneath it. */
+    private fun startUrl(): String {
+        val folder = try {
+            graph.getJson("$GRAPH/me/drive/special/photos?\$select=id,name")
+        } catch (e: HttpException) {
+            if (e.code != 404) throw e
+            graph.getJson("$GRAPH/me/drive/root:/Pictures?\$select=id,name")
+        }
+        prefs.syncFolder = folder.optString("name", "Pictures")
+        return "$GRAPH/me/drive/items/${Uri.encode(folder.getString("id"))}/delta?\$select=$FIELDS"
     }
 
     /** Decides whether an item is a photo, and if not, what kind of thing it is. */
@@ -131,6 +151,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         if (item.has("folder")) return null to "folder"
         if (item.has("video")) return null to "video"
         val fileFacet = item.optJSONObject("file") ?: return null to UNCLEAR
+        val name = item.optString("name").lowercase()
+        if ("screenshot" in name || "screen shot" in name) return null to "screenshot"
         val mime = fileFacet.optString("mimeType")
         val isImage = mime.startsWith("image/") || item.has("image") || item.has("photo")
         if (!isImage) {
@@ -147,7 +169,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     }
 
     /** Tally of what one sync saw, shown in Settings as the photo list report. */
-    private class SyncReport(val incremental: Boolean) {
+    private class SyncReport(val incremental: Boolean, val folder: String) {
         var pages = 0
         var items = 0
         var unclearKept = 0
@@ -173,10 +195,13 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
             val sb = StringBuilder()
             sb.append(if (incremental) "Update" else "Full rebuild")
                 .append(", ").append(fmt.format(java.util.Date())).append('\n')
+            sb.append("Looking in: ").append(folder.ifEmpty { "Pictures" })
+                .append(" and everything beneath it\n")
             sb.append("Pages from OneDrive: ").append(n(pages)).append('\n')
             sb.append("Items listed (including repeats): ").append(n(items)).append('\n')
             sb.append("Folders: ").append(n(kinds["folder"] ?: 0)).append('\n')
             sb.append("Videos: ").append(n(kinds["video"] ?: 0)).append('\n')
+            sb.append("Screenshots skipped: ").append(n(kinds["screenshot"] ?: 0)).append('\n')
             sb.append("Deleted: ").append(n(kinds["deleted"] ?: 0)).append('\n')
             sb.append("Unclear (no file details): ").append(n(kinds[UNCLEAR] ?: 0))
                 .append(", kept as before: ").append(n(unclearKept)).append('\n')
@@ -229,8 +254,10 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
 
     companion object {
         private const val UNCLEAR = "unclear"
-        private const val START =
-            "https://graph.microsoft.com/v1.0/me/drive/root/delta" +
-                "?\$select=id,name,file,folder,image,photo,video,deleted"
+        private const val GRAPH = "https://graph.microsoft.com/v1.0"
+        private const val FIELDS = "id,name,file,folder,image,photo,video,deleted"
+
+        /** Change this whenever the rules for what counts as a photo change, to force a rebuild. */
+        private const val SCOPE = "pictures-v1"
     }
 }

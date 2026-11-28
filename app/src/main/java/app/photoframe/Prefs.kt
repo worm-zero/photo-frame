@@ -28,6 +28,12 @@ class Prefs(context: Context) {
     var lastSync: Long
         get() = sp.getLong("lastSync", 0L)
         set(v) { sp.edit().putLong("lastSync", v).apply() }
+    var syncScope: String
+        get() = sp.getString("syncScope", "") ?: ""
+        set(v) { sp.edit().putString("syncScope", v).apply() }
+    var syncFolder: String
+        get() = sp.getString("syncFolder", "") ?: ""
+        set(v) { sp.edit().putString("syncFolder", v).apply() }
     var syncReport: String
         get() = sp.getString("syncReport", "") ?: ""
         set(v) { sp.edit().putString("syncReport", v).apply() }

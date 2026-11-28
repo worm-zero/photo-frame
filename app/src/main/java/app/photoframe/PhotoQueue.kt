@@ -74,13 +74,25 @@ class PhotoQueue(
     fun markShown(p: Photo) {
         if (p.id.isEmpty()) return // already in the offline store
         prefs.addRecent(p.id)
-        val dest = File(historyDir, p.file.name)
-        if (!p.file.renameTo(dest)) {
-            p.file.copyTo(dest, overwrite = true)
-            p.file.delete()
+        try {
+            val dest = File(historyDir, p.file.name)
+            if (!p.file.renameTo(dest)) {
+                p.file.copyTo(dest, overwrite = true)
+                p.file.delete()
+            }
+            dest.setLastModified(System.currentTimeMillis())
+            trimHistory()
+        } catch (_: Exception) {
+            // The file may have been cleared away meanwhile; nothing to keep.
         }
-        dest.setLastModified(System.currentTimeMillis())
-        trimHistory()
+    }
+
+    /** Empties the download queue and the offline store, e.g. after the rules change. */
+    @Synchronized
+    fun clearStore() {
+        ready.clear()
+        readyDir.listFiles()?.forEach { it.delete() }
+        historyDir.listFiles()?.forEach { it.delete() }
     }
 
     private fun trimHistory() {
