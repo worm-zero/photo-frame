@@ -85,6 +85,9 @@ class Prefs(context: Context) {
     var intervalSec: Int
         get() = sp.getInt("intervalSec", 60)
         set(v) { sp.edit().putInt("intervalSec", v).apply() }
+    var monthOnly: Boolean
+        get() = sp.getBoolean("monthOnly", false)
+        set(v) { sp.edit().putBoolean("monthOnly", v).apply() }
     var fillScreen: Boolean
         get() = sp.getBoolean("fillScreen", false)
         set(v) { sp.edit().putBoolean("fillScreen", v).apply() }

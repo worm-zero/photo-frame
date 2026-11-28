@@ -27,7 +27,32 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
 
     /** Photos available to show, taking the "camera photos only" setting into account. */
     val size: Int
-        @Synchronized get() = if (prefs.cameraOnly) cameraIds.size else allIds.size
+        @Synchronized get() = currentPool().size
+
+    /** Photos taken in the current month (any year), when that setting is on; otherwise 0. */
+    val monthCount: Int
+        @Synchronized get() = if (prefs.monthOnly) monthPool().size else 0
+
+    /** Per-month lists (index 1..12), for the "this month in past years" setting. */
+    private var allByMonth = Array(13) { ArrayList<String>() }
+    private var cameraByMonth = Array(13) { ArrayList<String>() }
+
+    private fun monthPool(): List<String> {
+        val m = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
+        return if (prefs.cameraOnly) cameraByMonth[m] else allByMonth[m]
+    }
+
+    /** What the frame is choosing from right now, given the settings. */
+    private fun currentPool(): List<String> {
+        val base = if (prefs.cameraOnly) cameraIds else allIds
+        if (!prefs.monthOnly) return base
+        val month = monthPool()
+        return if (month.isEmpty()) base else month // never go blank
+    }
+
+    /** Month number (1..12) from a "yyyy-MM-dd" date, or 0 if unknown. */
+    private fun monthOf(taken: String): Int =
+        if (taken.length >= 7) taken.substring(5, 7).toIntOrNull()?.takeIf { it in 1..12 } ?: 0 else 0
 
     /** Every image found, whatever the settings. */
     val total: Int
@@ -85,7 +110,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     /** A random photo, avoiding the ones in [avoid] where possible. */
     @Synchronized
     fun pick(avoid: Set<String>): String? {
-        val pool = if (prefs.cameraOnly) cameraIds else allIds
+        val pool = currentPool()
         if (pool.isEmpty()) return null
         repeat(40) {
             val id = pool[Random.nextInt(pool.size)]
@@ -291,6 +316,17 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     private fun rebuild() {
         allIds = ArrayList(entries.keys.filter { it !in hidden })
         cameraIds = ArrayList(entries.filter { it.value.camera && it.key !in hidden }.keys)
+        val byAll = Array(13) { ArrayList<String>() }
+        val byCamera = Array(13) { ArrayList<String>() }
+        for (id in allIds) {
+            val e = entries[id] ?: continue
+            val m = monthOf(e.taken)
+            if (m == 0) continue
+            byAll[m].add(id)
+            if (e.camera) byCamera[m].add(id)
+        }
+        allByMonth = byAll
+        cameraByMonth = byCamera
     }
 
     private fun save() {

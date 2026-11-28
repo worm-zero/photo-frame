@@ -64,8 +64,14 @@ class PhotoQueue(
     @Synchronized
     fun next(): Photo? {
         ready.removeFirstOrNull()?.let { return it }
-        val stored = historyDir.listFiles()?.filter { it.name.endsWith(".jpg") }.orEmpty()
+        var stored = historyDir.listFiles()?.filter { it.name.endsWith(".jpg") }.orEmpty()
         if (stored.isEmpty()) return null
+        if (prefs.monthOnly) {
+            // Offline: still prefer stored photos from the current month, if there are any.
+            val m = "%02d".format(java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1)
+            val sameMonth = stored.filter { it.name.substringAfter('~', "").let { d -> d.length >= 7 && d.substring(5, 7) == m } }
+            if (sameMonth.isNotEmpty()) stored = sameMonth
+        }
         val f = stored[Random.nextInt(stored.size)]
         return Photo("", f, f.name.substringAfter('~', "").removeSuffix(".jpg"))
     }
@@ -89,6 +95,13 @@ class PhotoQueue(
         } catch (_: Exception) {
             p // the file may have been cleared away meanwhile
         }
+    }
+
+    /** Throws away photos queued under the old settings, so a change shows straight away. */
+    @Synchronized
+    fun dropReady() {
+        ready.forEach { it.file.delete() }
+        ready.clear()
     }
 
     /** Removes every stored or queued copy of one photo (used when you hide it). */

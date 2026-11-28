@@ -106,6 +106,11 @@ class SettingsActivity : Activity() {
             setText(p.intervalSec.toString())
         }
         col.addView(intervalField)
+        col.addView(toggle("Only photos taken in the current month, from every year", p.monthOnly) {
+            p.monthOnly = it
+            app.queue.dropReady()
+            refreshStatus()
+        })
         col.addView(toggle("Fill the screen (crops the edges of some photos)", p.fillScreen) { p.fillScreen = it })
         col.addView(toggle("Show the date each photo was taken", p.showDate) { p.showDate = it })
 
@@ -197,7 +202,17 @@ class SettingsActivity : Activity() {
             if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
         val hiddenNote = if (app.library.hiddenCount > 0) " (%,d hidden)".format(app.library.hiddenCount) else ""
-        val count = "%,d photos available$hiddenNote".format(app.library.size)
+        val monthName = java.text.SimpleDateFormat("MMMM", Locale.UK).format(Date())
+        val count = if (p.monthOnly) {
+            val m = app.library.monthCount
+            if (m > 0) {
+                "%,d photos in the list$hiddenNote; showing the %,d taken in %s".format(app.library.total, m, monthName)
+            } else {
+                "%,d photos in the list$hiddenNote; none dated %s, so showing them all".format(app.library.total, monthName)
+            }
+        } else {
+            "%,d photos available$hiddenNote".format(app.library.size)
+        }
         libraryStatus.text = if (last > 0) {
             val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.UK)
             "$count. List last updated ${fmt.format(Date(last))}."

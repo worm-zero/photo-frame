@@ -15,6 +15,8 @@ the screen off overnight.
   iPhone HEIC photos to JPEG), so photos are typically a few hundred KB rather than several MB.
 - **Works offline.** The last 300 photos shown are kept on the tablet, so the slideshow keeps
   going if the Wi-Fi drops.
+- **This month in past years (optional).** Show only photos taken in the current calendar
+  month, from every year. It moves on by itself each month.
 - **Screen schedule.** By default the screen is on 07:00 to 22:30. You can change the times
   in settings or turn the schedule off.
 - **Controls.** Tap the right of the screen for the next photo, or the left third to go back
