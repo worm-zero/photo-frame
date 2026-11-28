@@ -46,6 +46,10 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     @Synchronized
     fun takenDate(id: String): String = entries[id]?.taken ?: ""
 
+    /** A copy of every photo id in the list. */
+    @Synchronized
+    fun allIds(): List<String> = ArrayList(allIds)
+
     /** A random photo, avoiding the ones in [avoid] where possible. */
     @Synchronized
     fun pick(avoid: Set<String>): String? {

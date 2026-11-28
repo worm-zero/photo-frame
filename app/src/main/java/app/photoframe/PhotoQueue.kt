@@ -91,12 +91,20 @@ class PhotoQueue(
         }
     }
 
-    /** Empties the download queue and the offline store, e.g. after the rules change. */
-    @Synchronized
-    fun clearStore() {
-        ready.clear()
-        readyDir.listFiles()?.forEach { it.delete() }
-        historyDir.listFiles()?.forEach { it.delete() }
+    /**
+     * After the photo list changes, removes stored and queued photos that are no longer in it
+     * (deleted from OneDrive, or excluded by new rules) and keeps the rest.
+     */
+    fun prune() {
+        val keep = library.allIds().mapTo(HashSet()) { safeName(it) }
+        synchronized(this) {
+            ready.removeAll { safeName(it.id) !in keep }
+            for (dir in listOf(readyDir, historyDir)) {
+                dir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".jpg") && f.name.substringBefore('~') !in keep) f.delete()
+                }
+            }
+        }
     }
 
     private fun trimHistory() {

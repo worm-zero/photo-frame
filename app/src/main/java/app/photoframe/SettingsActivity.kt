@@ -236,7 +236,6 @@ class SettingsActivity : Activity() {
             toast("Sign in first.")
             return
         }
-        val rebuild = fromScratch || app.library.needsRebuild
         if (fromScratch) app.prefs.deltaLink = null
         libraryStatus.text = "Updating the photo list…"
         scope.launch {
@@ -245,7 +244,7 @@ class SettingsActivity : Activity() {
                     app.library.sync { n ->
                         runOnUiThread { libraryStatus.text = "Updating the photo list… %,d photos".format(n) }
                     }
-                    if (rebuild) app.queue.clearStore()
+                    app.queue.prune()
                 }
                 refreshStatus()
             } catch (e: CancellationException) {

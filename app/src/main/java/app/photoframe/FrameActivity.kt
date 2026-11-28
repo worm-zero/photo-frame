@@ -244,8 +244,8 @@ class FrameActivity : Activity() {
                             status.text = "Finding the photos in your OneDrive…\n%,d found so far".format(n)
                         }
                     }
-                    // Photos stored under the old rules may no longer qualify.
-                    if (rebuild) app.queue.clearStore()
+                    // Drop stored photos that are no longer in the list.
+                    app.queue.prune()
                 }
                 return
             } catch (e: CancellationException) {
@@ -313,7 +313,7 @@ class FrameActivity : Activity() {
         if (!rebuild && now - app.prefs.lastSync < SYNC_EVERY_MS) return
         try {
             app.library.sync()
-            if (rebuild) app.queue.clearStore()
+            app.queue.prune()
         } catch (e: Exception) {
             Log.w(TAG, "Background sync failed", e)
             nextSyncAttempt = now + 30 * 60_000L
