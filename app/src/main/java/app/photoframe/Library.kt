@@ -18,6 +18,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     data class Entry(val taken: String, val camera: Boolean)
 
     private val file = File(context.filesDir, "index.tsv")
+    private val hiddenFile = File(context.filesDir, "hidden.txt")
+    private val hidden = HashSet<String>()
     private val entries = HashMap<String, Entry>()
     private var allIds = ArrayList<String>()
     private var cameraIds = ArrayList<String>()
@@ -33,6 +35,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
 
     @Synchronized
     fun load() {
+        hidden.clear()
+        if (hiddenFile.exists()) hiddenFile.forEachLine { if (it.isNotBlank()) hidden.add(it.trim()) }
         entries.clear()
         if (file.exists()) {
             file.forEachLine { line ->
@@ -46,9 +50,37 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     @Synchronized
     fun takenDate(id: String): String = entries[id]?.taken ?: ""
 
-    /** A copy of every photo id in the list. */
+    /** A copy of every photo id in the list (hidden photos left out). */
     @Synchronized
     fun allIds(): List<String> = ArrayList(allIds)
+
+    /** How many photos you have hidden from the frame. */
+    val hiddenCount: Int
+        @Synchronized get() = hidden.size
+
+    /** Stops a photo ever being shown again. Nothing is changed in OneDrive. */
+    @Synchronized
+    fun hide(id: String) {
+        if (id.isNotEmpty() && hidden.add(id)) {
+            saveHidden()
+            rebuild()
+        }
+    }
+
+    @Synchronized
+    fun unhideAll() {
+        hidden.clear()
+        saveHidden()
+        rebuild()
+    }
+
+    /** Finds the photo id behind a stored file's name. */
+    @Synchronized
+    fun idForSafeName(name: String): String? = entries.keys.firstOrNull { safeFileName(it) == name }
+
+    private fun saveHidden() {
+        hiddenFile.writeText(hidden.joinToString("\n"))
+    }
 
     /** A random photo, avoiding the ones in [avoid] where possible. */
     @Synchronized
@@ -257,8 +289,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     }
 
     private fun rebuild() {
-        allIds = ArrayList(entries.keys)
-        cameraIds = ArrayList(entries.filterValues { it.camera }.keys)
+        allIds = ArrayList(entries.keys.filter { it !in hidden })
+        cameraIds = ArrayList(entries.filter { it.value.camera && it.key !in hidden }.keys)
     }
 
     private fun save() {

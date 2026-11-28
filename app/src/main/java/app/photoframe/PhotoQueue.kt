@@ -91,6 +91,20 @@ class PhotoQueue(
         }
     }
 
+    /** Removes every stored or queued copy of one photo (used when you hide it). */
+    fun forget(id: String, shownFile: File?) {
+        val prefix = if (id.isNotEmpty()) safeName(id) else null
+        synchronized(this) {
+            ready.removeAll { (prefix != null && safeName(it.id) == prefix) || it.file == shownFile }
+            shownFile?.delete()
+            if (prefix != null) {
+                for (dir in listOf(readyDir, historyDir)) {
+                    dir.listFiles()?.forEach { f -> if (f.name.substringBefore('~') == prefix) f.delete() }
+                }
+            }
+        }
+    }
+
     /**
      * After the photo list changes, removes stored and queued photos that are no longer in it
      * (deleted from OneDrive, or excluded by new rules) and keeps the rest.
@@ -176,9 +190,12 @@ class PhotoQueue(
         return result
     }
 
-    private fun safeName(id: String) = id.replace(Regex("[^A-Za-z0-9]"), "_")
+    private fun safeName(id: String) = safeFileName(id)
 
     companion object {
         const val MAX_HISTORY = 300
     }
 }
+
+/** File-name-safe form of a OneDrive item id, used to name stored photos. */
+fun safeFileName(id: String): String = id.replace(Regex("[^A-Za-z0-9]"), "_")

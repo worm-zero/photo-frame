@@ -1,6 +1,7 @@
 package app.photoframe
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Intent
@@ -21,6 +22,7 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
+import android.widget.Toast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -112,7 +114,7 @@ class FrameActivity : Activity() {
             if (nav.isActive) nav.complete(direction)
         }
         root.setOnLongClickListener {
-            startActivity(Intent(this, SettingsActivity::class.java))
+            showMenu()
             true
         }
         setContentView(root)
@@ -208,6 +210,42 @@ class FrameActivity : Activity() {
                 } ?: 1
             }
         }
+    }
+
+    /** Long-press menu. The photo is captured now, in case the slideshow moves on while it is open. */
+    private fun showMenu() {
+        val current = trail.getOrNull(pos)
+        val hideLabel = "Hide this photo from the frame"
+        val settingsLabel = "Settings"
+        val items = if (current != null) arrayOf(hideLabel, settingsLabel) else arrayOf(settingsLabel)
+        AlertDialog.Builder(this)
+            .setItems(items) { _, which ->
+                if (items[which] == hideLabel && current != null) {
+                    hide(current)
+                } else {
+                    startActivity(Intent(this, SettingsActivity::class.java))
+                }
+            }
+            .show()
+    }
+
+    /** Hides a photo for good (nothing is changed in OneDrive) and moves on if it was on screen. */
+    private fun hide(photo: PhotoQueue.Photo) {
+        val index = trail.indexOf(photo)
+        val wasOnScreen = index >= 0 && index == pos
+        if (index >= 0) {
+            trail.removeAt(index)
+            if (index <= pos) pos--
+        }
+        scope.launch(Dispatchers.IO) {
+            val id = photo.id.ifEmpty {
+                app.library.idForSafeName(photo.file.name.substringBefore('~')) ?: ""
+            }
+            app.library.hide(id)
+            app.queue.forget(id, photo.file)
+        }
+        Toast.makeText(this, "Hidden. Settings has \"Unhide all\" if you change your mind.", Toast.LENGTH_LONG).show()
+        if (wasOnScreen && nav.isActive) nav.complete(1)
     }
 
     /** Shows an earlier photo from the trail. If its file has gone, drops it and returns false. */

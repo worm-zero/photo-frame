@@ -88,6 +88,11 @@ class SettingsActivity : Activity() {
         col.addView(button("Check for new photos now") { syncNow(fromScratch = false) })
         col.addView(button("Rebuild the photo list from scratch") { syncNow(fromScratch = true) })
         col.addView(button("Show the photo list report") { showReport() })
+        col.addView(button("Unhide all hidden photos") {
+            app.library.unhideAll()
+            toast("All hidden photos will be shown again.")
+            refreshStatus()
+        })
         col.addView(toggle("Camera photos only (skips screenshots, downloads and saved images)", p.cameraOnly) {
             p.cameraOnly = it
             refreshStatus()
@@ -191,7 +196,8 @@ class SettingsActivity : Activity() {
         updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}. ${Updater.details(this)}" +
             if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
-        val count = "%,d photos available".format(app.library.size)
+        val hiddenNote = if (app.library.hiddenCount > 0) " (%,d hidden)".format(app.library.hiddenCount) else ""
+        val count = "%,d photos available$hiddenNote".format(app.library.size)
         libraryStatus.text = if (last > 0) {
             val fmt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, Locale.UK)
             "$count. List last updated ${fmt.format(Date(last))}."
