@@ -11,15 +11,41 @@ class Prefs(context: Context) {
         set(v) { sp.edit().putString("clientId", v.trim()).apply() }
 
     // OneDrive sign-in
-    var accessToken: String?
-        get() = sp.getString("accessToken", null)
-        set(v) { sp.edit().putString("accessToken", v).apply() }
-    var accessExpiry: Long
-        get() = sp.getLong("accessExpiry", 0L)
-        set(v) { sp.edit().putLong("accessExpiry", v).apply() }
-    var refreshToken: String?
-        get() = sp.getString("refreshToken", null)
-        set(v) { sp.edit().putString("refreshToken", v).apply() }
+    val accessToken: String? get() = sp.getString("accessToken", null)
+    val accessExpiry: Long get() = sp.getLong("accessExpiry", 0L)
+    val refreshToken: String? get() = sp.getString("refreshToken", null)
+
+    /** Sign-in diagnostics, shown in Settings. */
+    val lastRenewed: Long get() = sp.getLong("lastRenewed", 0L)
+    val renewals: Int get() = sp.getInt("renewals", 0)
+    val signOutNote: String get() = sp.getString("signOutNote", "") ?: ""
+
+    /**
+     * Saves a new sign-in straight to disk before returning. Microsoft may retire the
+     * previous renewal key once it issues a new one, so losing the new key (for instance
+     * if Android closes the app mid-update) would mean signing in again.
+     */
+    fun saveTokens(access: String, expiry: Long, refresh: String?, renewed: Boolean) {
+        val e = sp.edit()
+            .putString("accessToken", access)
+            .putLong("accessExpiry", expiry)
+            .putString("signOutNote", "")
+        if (!refresh.isNullOrEmpty()) e.putString("refreshToken", refresh)
+        if (renewed) {
+            e.putLong("lastRenewed", System.currentTimeMillis())
+            e.putInt("renewals", renewals + 1)
+        }
+        e.commit()
+    }
+
+    fun clearTokens(note: String) {
+        sp.edit()
+            .remove("accessToken")
+            .remove("refreshToken")
+            .putLong("accessExpiry", 0L)
+            .putString("signOutNote", note)
+            .commit()
+    }
 
     // Photo list
     var deltaLink: String?

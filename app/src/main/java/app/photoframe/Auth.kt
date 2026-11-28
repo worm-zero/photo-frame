@@ -46,7 +46,7 @@ class Auth(private val prefs: Prefs) {
                     "device_code" to dc.deviceCode,
                 ),
             )
-            store(j)
+            store(j, renewed = false)
             Poll.DONE
         } catch (e: HttpException) {
             when (errorCode(e)) {
@@ -78,28 +78,35 @@ class Auth(private val prefs: Prefs) {
                     "scope" to SCOPE,
                 ),
             )
-            store(j)
+            store(j, renewed = true)
             return j.getString("access_token")
         } catch (e: HttpException) {
             if (errorCode(e) == "invalid_grant") {
-                signOut()
+                // Keep Microsoft's own explanation, so we can see why it refused.
+                val why = try {
+                    JSONObject(e.body).optString("error_description").lineSequence().first().take(300)
+                } catch (_: Exception) {
+                    ""
+                }
+                signOut("Microsoft refused to renew the sign-in: ${why.ifEmpty { "invalid_grant" }}")
                 throw NotSignedInException()
             }
             throw e
         }
     }
 
-    fun signOut() {
-        prefs.accessToken = null
-        prefs.refreshToken = null
-        prefs.accessExpiry = 0L
+    fun signOut(reason: String = "You tapped Sign out.") {
+        val fmt = java.text.SimpleDateFormat("d MMM yyyy HH:mm", java.util.Locale.UK)
+        prefs.clearTokens("${fmt.format(java.util.Date())}, build ${BuildConfig.VERSION_CODE}. $reason")
     }
 
-    private fun store(j: JSONObject) {
-        prefs.accessToken = j.getString("access_token")
-        prefs.accessExpiry = System.currentTimeMillis() + j.optLong("expires_in", 3600L) * 1000L
-        val newRefresh = j.optString("refresh_token")
-        if (newRefresh.isNotEmpty()) prefs.refreshToken = newRefresh
+    private fun store(j: JSONObject, renewed: Boolean) {
+        prefs.saveTokens(
+            access = j.getString("access_token"),
+            expiry = System.currentTimeMillis() + j.optLong("expires_in", 3600L) * 1000L,
+            refresh = j.optString("refresh_token").ifEmpty { null },
+            renewed = renewed,
+        )
     }
 
     private fun errorCode(e: HttpException): String =

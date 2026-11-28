@@ -146,9 +146,19 @@ class SettingsActivity : Activity() {
     }
 
     private fun refreshStatus() {
+        val p = app.prefs
+        val when_ = java.text.SimpleDateFormat("d MMM yyyy HH:mm", Locale.UK)
         accountStatus.text = when {
-            app.prefs.clientId.isBlank() -> "Not set up: paste the client ID above, then sign in."
-            app.auth.isSignedIn -> "Signed in to OneDrive."
+            p.clientId.isBlank() -> "Not set up: paste the client ID above, then sign in."
+            app.auth.isSignedIn -> {
+                val renewed = if (p.lastRenewed > 0) {
+                    " Sign-in renewed ${p.renewals} time(s), last on ${when_.format(Date(p.lastRenewed))}."
+                } else {
+                    ""
+                }
+                "Signed in to OneDrive.$renewed"
+            }
+            p.signOutNote.isNotEmpty() -> "Not signed in. Last sign-out: ${p.signOutNote}"
             else -> "Not signed in."
         }
         val last = app.prefs.lastSync
