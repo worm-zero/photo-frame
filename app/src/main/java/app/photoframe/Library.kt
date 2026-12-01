@@ -15,11 +15,14 @@ import kotlin.random.Random
  */
 class Library(context: Context, private val prefs: Prefs, private val graph: Graph) {
 
-    data class Entry(val taken: String, val camera: Boolean)
+    data class Entry(val taken: String, val camera: Boolean, val cTag: String = "")
 
     private val file = File(context.filesDir, "index.tsv")
     private val hiddenFile = File(context.filesDir, "hidden.txt")
     private val hidden = HashSet<String>()
+    private val cloudHiddenFile = File(context.filesDir, "cloud_hidden.txt")
+    private val cloudHidden = HashSet<String>()
+    private val changed = HashSet<String>()
     private val rotationsFile = File(context.filesDir, "rotations.tsv")
     private val rotations = HashMap<String, Int>()
     private val entries = HashMap<String, Entry>()
@@ -64,6 +67,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     fun load() {
         hidden.clear()
         if (hiddenFile.exists()) hiddenFile.forEachLine { if (it.isNotBlank()) hidden.add(it.trim()) }
+        cloudHidden.clear()
+        if (cloudHiddenFile.exists()) cloudHiddenFile.forEachLine { if (it.isNotBlank()) cloudHidden.add(it.trim()) }
         rotations.clear()
         if (rotationsFile.exists()) {
             rotationsFile.forEachLine { line ->
@@ -76,7 +81,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         if (file.exists()) {
             file.forEachLine { line ->
                 val p = line.split('\t')
-                if (p.size >= 3 && p[0].isNotEmpty()) entries[p[0]] = Entry(p[1], p[2] == "1")
+                if (p.size >= 3 && p[0].isNotEmpty()) entries[p[0]] = Entry(p[1], p[2] == "1", p.getOrElse(3) { "" })
             }
         }
         rebuild()
@@ -89,9 +94,39 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     @Synchronized
     fun allIds(): List<String> = ArrayList(allIds)
 
-    /** How many photos you have hidden from the frame. */
+    /** How many photos you have hidden on the frame itself. */
     val hiddenCount: Int
         @Synchronized get() = hidden.size
+
+    /** How many photos the photo review tool has hidden (its list in OneDrive). */
+    val cloudHiddenCount: Int
+        @Synchronized get() = cloudHidden.size
+
+    /** Photos whose files changed in OneDrive since the last check (e.g. fixed rotations). */
+    @Synchronized
+    fun takeChanged(): Set<String> {
+        val out = HashSet(changed)
+        changed.clear()
+        return out
+    }
+
+    /** Reads the review tool's hidden list (OneDrive: Photo Frame/hidden.txt), if there is one. */
+    fun syncCloudHidden() {
+        val text = try {
+            graph.getText("https://graph.microsoft.com/v1.0/me/drive/root:/Photo%20Frame/hidden.txt:/content")
+        } catch (e: HttpException) {
+            if (e.code == 404) "" else throw e
+        }
+        val ids = text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toHashSet()
+        synchronized(this) {
+            if (ids != cloudHidden) {
+                cloudHidden.clear()
+                cloudHidden.addAll(ids)
+                cloudHiddenFile.writeText(ids.joinToString("\n"))
+                rebuild()
+            }
+        }
+    }
 
     /** Stops a photo ever being shown again. Nothing is changed in OneDrive. */
     @Synchronized
@@ -209,6 +244,17 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 }
 
                 synchronized(this) {
+                    // A file whose contents changed (e.g. its rotation was fixed) gets a fresh
+                    // copy on the frame, and any rotation set on the frame is dropped.
+                    var rotationsDropped = false
+                    for ((id, e) in working) {
+                        val old = entries[id] ?: continue
+                        if (old.cTag.isNotEmpty() && e.cTag.isNotEmpty() && old.cTag != e.cTag) {
+                            changed.add(id)
+                            if (rotations.remove(id) != null) rotationsDropped = true
+                        }
+                    }
+                    if (rotationsDropped) saveRotations()
                     entries.clear()
                     entries.putAll(working)
                     rebuild()
@@ -218,6 +264,11 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 if (delta.isNotEmpty()) prefs.deltaLink = delta
                 prefs.lastSync = System.currentTimeMillis()
                 prefs.syncScope = SCOPE
+                try {
+                    syncCloudHidden()
+                } catch (_: Exception) {
+                    // Not essential; picked up next time.
+                }
                 val cameraCount = working.values.count { it.camera }
                 prefs.syncReport = report.text(working.size, cameraCount)
                 return
@@ -261,7 +312,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         val taken = if (takenRaw.length >= 10 && takenRaw != "null") takenRaw.substring(0, 10) else ""
         val make = photo?.optString("cameraMake") ?: ""
         val camera = make.isNotEmpty() && make != "null"
-        return Entry(taken, camera) to "image"
+        return Entry(taken, camera, item.optString("cTag").takeIf { it != "null" } ?: "") to "image"
     }
 
     /** Tally of what one sync saw, shown in Settings as the photo list report. */
@@ -349,8 +400,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     }
 
     private fun rebuild() {
-        allIds = ArrayList(entries.keys.filter { it !in hidden })
-        cameraIds = ArrayList(entries.filter { it.value.camera && it.key !in hidden }.keys)
+        allIds = ArrayList(entries.keys.filter { it !in hidden && it !in cloudHidden })
+        cameraIds = ArrayList(entries.filter { it.value.camera && it.key !in hidden && it.key !in cloudHidden }.keys)
         val byAll = Array(13) { ArrayList<String>() }
         val byCamera = Array(13) { ArrayList<String>() }
         for (id in allIds) {
@@ -370,7 +421,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
             for ((id, e) in entries) {
                 w.write(id); w.write("\t")
                 w.write(e.taken); w.write("\t")
-                w.write(if (e.camera) "1" else "0"); w.write("\n")
+                w.write(if (e.camera) "1" else "0"); w.write("\t")
+                w.write(e.cTag); w.write("\n")
             }
         }
         if (!tmp.renameTo(file)) {
@@ -382,7 +434,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     companion object {
         private const val UNCLEAR = "unclear"
         private const val GRAPH = "https://graph.microsoft.com/v1.0"
-        private const val FIELDS = "id,name,file,folder,image,photo,video,deleted"
+        private const val FIELDS = "id,name,file,folder,image,photo,video,deleted,cTag"
 
         /** Change this whenever the rules for what counts as a photo change, to force a rebuild. */
         private const val SCOPE = "pictures-v1"

@@ -7,6 +7,17 @@ import java.net.HttpURLConnection
 /** Calls to Microsoft Graph (the OneDrive API), with retry on throttling and expired tokens. */
 class Graph(private val auth: Auth) {
 
+    /** A small text file's contents. Throws [HttpException] (e.g. 404) if it isn't there. */
+    fun getText(url: String): String {
+        val tmp = File.createTempFile("pf", ".txt")
+        try {
+            download(url, tmp)
+            return tmp.readText()
+        } finally {
+            tmp.delete()
+        }
+    }
+
     fun getJson(url: String): JSONObject =
         JSONObject(request(url, followRedirects = true) { c, code -> Http.readBody(c, code) })
 

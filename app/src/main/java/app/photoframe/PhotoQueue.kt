@@ -123,6 +123,8 @@ class PhotoQueue(
      * (deleted from OneDrive, or excluded by new rules) and keeps the rest.
      */
     fun prune() {
+        // Files changed in OneDrive (e.g. rotation fixed): drop the old copies so they're re-fetched.
+        for (id in library.takeChanged()) forget(id, null)
         val keep = library.allIds().mapTo(HashSet()) { safeName(it) }
         synchronized(this) {
             ready.removeAll { safeName(it.id) !in keep }

@@ -352,6 +352,7 @@ fun photoListSummary(app: FrameApp): String {
     val lib = app.library
     val extras = listOfNotNull(
         if (lib.hiddenCount > 0) "%,d hidden".format(lib.hiddenCount) else null,
+        if (lib.cloudHiddenCount > 0) "%,d hidden by the review tool".format(lib.cloudHiddenCount) else null,
         if (lib.rotatedCount > 0) "%,d rotated".format(lib.rotatedCount) else null,
     ).joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
     if (!app.prefs.monthOnly) return "%,d photos$extras".format(lib.size)
@@ -544,7 +545,7 @@ class PhotoListFragment : BaseSettingsFragment() {
         undoRotations.summary = if (r > 0) "${count(r)} photo(s) rotated on the frame" else "No photos rotated"
         undoRotations.isEnabled = r > 0
         val h = app.library.hiddenCount
-        unhide.summary = if (h > 0) "${count(h)} photo(s) hidden" else "No photos hidden"
+        unhide.summary = if (h > 0) "${count(h)} photo(s) hidden on the frame" else "No photos hidden on the frame"
         unhide.isEnabled = h > 0
     }
 
