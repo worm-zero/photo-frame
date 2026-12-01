@@ -25,7 +25,7 @@ jobs:
 
       - name: Install converter tools
         run: |
-          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
           pip install timm onnx onnxruntime numpy
 
       - name: Convert the model

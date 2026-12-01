@@ -1,6 +1,6 @@
 """Builds orientation-resnext50.onnx from check_orientation's published weights.
 
-Run by the "Publish review model" GitHub workflow. The weights are loaded in
+Run by the "Publish review model" GitHub workflow (CPU-only PyTorch). The weights are loaded in
 PyTorch's safe mode (tensors only), so nothing in the downloaded file can run code.
 """
 
