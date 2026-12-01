@@ -20,6 +20,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     private val file = File(context.filesDir, "index.tsv")
     private val hiddenFile = File(context.filesDir, "hidden.txt")
     private val hidden = HashSet<String>()
+    private val rotationsFile = File(context.filesDir, "rotations.tsv")
+    private val rotations = HashMap<String, Int>()
     private val entries = HashMap<String, Entry>()
     private var allIds = ArrayList<String>()
     private var cameraIds = ArrayList<String>()
@@ -62,6 +64,14 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     fun load() {
         hidden.clear()
         if (hiddenFile.exists()) hiddenFile.forEachLine { if (it.isNotBlank()) hidden.add(it.trim()) }
+        rotations.clear()
+        if (rotationsFile.exists()) {
+            rotationsFile.forEachLine { line ->
+                val p = line.split('\t')
+                val deg = p.getOrNull(1)?.toIntOrNull()
+                if (p[0].isNotEmpty() && deg != null) rotations[p[0]] = deg
+            }
+        }
         entries.clear()
         if (file.exists()) {
             file.forEachLine { line ->
@@ -97,6 +107,31 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         hidden.clear()
         saveHidden()
         rebuild()
+    }
+
+    /** Extra rotation (0, 90, 180 or 270 degrees clockwise) set on the frame for a photo. */
+    @Synchronized
+    fun rotationOf(id: String): Int = rotations[id] ?: 0
+
+    @Synchronized
+    fun setRotation(id: String, degrees: Int) {
+        if (id.isEmpty()) return
+        val d = ((degrees % 360) + 360) % 360
+        if (d == 0) rotations.remove(id) else rotations[id] = d
+        saveRotations()
+    }
+
+    val rotatedCount: Int
+        @Synchronized get() = rotations.size
+
+    @Synchronized
+    fun resetRotations() {
+        rotations.clear()
+        saveRotations()
+    }
+
+    private fun saveRotations() {
+        rotationsFile.writeText(rotations.entries.joinToString("\n") { "${it.key}\t${it.value}" })
     }
 
     /** Finds the photo id behind a stored file's name. */

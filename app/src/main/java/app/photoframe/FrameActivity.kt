@@ -215,15 +215,47 @@ class FrameActivity : Activity() {
     /** Long-press menu. The photo is captured now, in case the slideshow moves on while it is open. */
     private fun showMenu() {
         val current = trail.getOrNull(pos)
+        val rotateLabel = "Rotate this photo"
         val hideLabel = "Hide this photo from the frame"
         val settingsLabel = "Settings"
-        val items = if (current != null) arrayOf(hideLabel, settingsLabel) else arrayOf(settingsLabel)
+        val items = if (current != null) arrayOf(rotateLabel, hideLabel, settingsLabel) else arrayOf(settingsLabel)
         AlertDialog.Builder(this)
             .setItems(items) { _, which ->
-                if (items[which] == hideLabel && current != null) {
-                    hide(current)
-                } else {
-                    startActivity(Intent(this, SettingsActivity::class.java))
+                when {
+                    current != null && items[which] == rotateLabel -> showRotateMenu(current)
+                    current != null && items[which] == hideLabel -> hide(current)
+                    else -> startActivity(Intent(this, SettingsActivity::class.java))
+                }
+            }
+            .show()
+    }
+
+    /** Turns a photo on the frame only; nothing is changed in OneDrive. */
+    private fun showRotateMenu(photo: PhotoQueue.Photo) {
+        val choices = arrayOf(
+            "Turn clockwise ↻",
+            "Turn anticlockwise ↺",
+            "Turn upside down",
+            "Back to how it was",
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Rotate this photo")
+            .setItems(choices) { _, which ->
+                scope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        val id = idOf(photo)
+                        val now = app.library.rotationOf(id)
+                        val next = when (which) {
+                            0 -> now + 90
+                            1 -> now + 270
+                            2 -> now + 180
+                            else -> 0
+                        }
+                        app.library.setRotation(id, next)
+                        try { decodeFor(photo) } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
+                    }
+                    // Redraw it straight away, if it is still the photo on screen.
+                    if (bmp != null && trail.getOrNull(pos) == photo) show(bmp, photo.taken)
                 }
             }
             .show()
@@ -253,7 +285,7 @@ class FrameActivity : Activity() {
         val p = trail[index]
         val bmp = withContext(Dispatchers.IO) {
             try {
-                decodeForScreen(p.file)
+                decodeFor(p)
             } catch (e: Exception) {
                 null
             } catch (e: OutOfMemoryError) {
@@ -362,7 +394,7 @@ class FrameActivity : Activity() {
         try {
             repeat(3) {
                 val photo = app.queue.next() ?: return null
-                val bmp = decodeForScreen(photo.file)
+                val bmp = decodeFor(photo)
                 if (bmp != null) return Loaded(photo, bmp)
                 photo.file.delete()
             }
@@ -372,6 +404,21 @@ class FrameActivity : Activity() {
             Log.w(TAG, "Out of memory loading a photo", e)
         }
         return null
+    }
+
+    /** The OneDrive id of a photo, including ones shown from the offline store. */
+    private fun idOf(photo: PhotoQueue.Photo): String =
+        photo.id.ifEmpty { app.library.idForSafeName(photo.file.name.substringBefore('~')) ?: "" }
+
+    /** Decodes a photo for the screen, applying any rotation set on the frame. */
+    private fun decodeFor(photo: PhotoQueue.Photo): Bitmap? {
+        val bmp = decodeForScreen(photo.file) ?: return null
+        val degrees = app.library.rotationOf(idOf(photo))
+        if (degrees == 0) return bmp
+        val m = android.graphics.Matrix().apply { postRotate(degrees.toFloat()) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) bmp.recycle()
+        return rotated
     }
 
     private fun decodeForScreen(f: File): Bitmap? {

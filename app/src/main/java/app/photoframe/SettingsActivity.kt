@@ -88,6 +88,11 @@ class SettingsActivity : Activity() {
         col.addView(button("Check for new photos now") { syncNow(fromScratch = false) })
         col.addView(button("Rebuild the photo list from scratch") { syncNow(fromScratch = true) })
         col.addView(button("Show the photo list report") { showReport() })
+        col.addView(button("Undo all rotations made on the frame") {
+            app.library.resetRotations()
+            toast("Photos will be shown the way they are stored in OneDrive.")
+            refreshStatus()
+        })
         col.addView(button("Unhide all hidden photos") {
             app.library.unhideAll()
             toast("All hidden photos will be shown again.")
@@ -201,7 +206,10 @@ class SettingsActivity : Activity() {
         updateStatus.text = "Installed: build ${BuildConfig.VERSION_CODE}. ${Updater.details(this)}" +
             if (p.updateNote.isNotEmpty()) "\nLatest: ${p.updateNote}" else ""
         val last = app.prefs.lastSync
-        val hiddenNote = if (app.library.hiddenCount > 0) " (%,d hidden)".format(app.library.hiddenCount) else ""
+        val hiddenNote = listOfNotNull(
+            if (app.library.hiddenCount > 0) "%,d hidden".format(app.library.hiddenCount) else null,
+            if (app.library.rotatedCount > 0) "%,d rotated".format(app.library.rotatedCount) else null,
+        ).joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
         val monthName = java.text.SimpleDateFormat("MMMM", Locale.UK).format(Date())
         val count = if (p.monthOnly) {
             val m = app.library.monthCount
