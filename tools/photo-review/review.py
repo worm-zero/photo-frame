@@ -5,6 +5,7 @@ your browser. Everything runs on this computer.
 """
 
 import json
+import logging
 import os
 import threading
 import time
@@ -212,6 +213,8 @@ def index():
 
 
 if __name__ == "__main__":
+    # Keep the window quiet: only problems are shown, not every page request.
+    logging.getLogger("werkzeug").setLevel(logging.ERROR)
     url = f"http://localhost:{config['port']}/"
     print(f"\nPhoto review is running at {url}\nKeep this window open while you use it; close it to stop.\n")
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()
