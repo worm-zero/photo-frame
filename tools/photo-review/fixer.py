@@ -1,0 +1,113 @@
+"""Apply: corrects rotation tags in OneDrive and saves the frame's hidden list.
+
+A photo's picture data is never touched or recompressed. Only its rotation tag
+(EXIF "Orientation", and the matching XMP tag if there is one) is changed, then the
+file is uploaded back over itself. OneDrive keeps the previous version too, and a copy
+of every original is also kept in the tool's backups folder.
+"""
+
+import io
+import os
+import re
+
+import piexif
+
+from onedrive import OneDrive, q
+
+# EXIF orientation values for plain rotations (degrees clockwise needed to display upright).
+TAG_TO_DEG = {1: 0, 6: 90, 3: 180, 8: 270}
+DEG_TO_TAG = {v: k for k, v in TAG_TO_DEG.items()}
+
+HIDDEN_FOLDER = "Photo Frame"
+HIDDEN_FILE = "hidden.txt"
+
+
+class Unsupported(Exception):
+    pass
+
+
+def _xmp_segments(data: bytes):
+    """(start, end) of each XMP block in a JPEG's header, so only text is ever edited."""
+    pos, n = 2, len(data)
+    while pos + 4 <= n and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker in (0xD9, 0xDA):  # end of image / start of the picture data
+            break
+        length = int.from_bytes(data[pos + 2:pos + 4], "big")
+        seg_start, seg_end = pos + 4, pos + 2 + length
+        if marker == 0xE1 and data[seg_start:seg_start + 29] == b"http://ns.adobe.com/xap/1.0/\x00":
+            yield seg_start, seg_end
+        pos = seg_end
+
+
+def retag_jpeg(data: bytes, extra_cw: int):
+    """Turns a JPEG by changing only its rotation tag. Returns (new bytes, old tag, new tag)."""
+    if not data.startswith(b"\xff\xd8"):
+        raise Unsupported("not a JPEG")
+    try:
+        exif = piexif.load(data)
+    except Exception:  # noqa: BLE001 - no or unreadable EXIF: start a fresh block
+        exif = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
+    current = exif["0th"].get(piexif.ImageIFD.Orientation, 1)
+    if current not in TAG_TO_DEG:
+        raise Unsupported(f"mirrored orientation tag ({current})")
+    new = DEG_TO_TAG[(TAG_TO_DEG[current] + extra_cw) % 360]
+    exif["0th"][piexif.ImageIFD.Orientation] = new
+    try:
+        exif_bytes = piexif.dump(exif)
+    except Exception:  # noqa: BLE001 - some cameras write maker notes piexif can't re-save
+        exif.pop("thumbnail", None)
+        exif["1st"] = {}
+        exif["Exif"].pop(piexif.ExifIFD.MakerNote, None)
+        exif_bytes = piexif.dump(exif)
+    out = io.BytesIO()
+    piexif.insert(exif_bytes, data, out)
+    result = bytearray(out.getvalue())
+
+    # Keep any XMP rotation tag in step. Single digit for single digit, so lengths never change.
+    for start, end in list(_xmp_segments(bytes(result))):
+        block = bytes(result[start:end])
+        fixed = re.sub(rb'(tiff:Orientation=")\d(")', lambda m: m.group(1) + str(new).encode() + m.group(2), block)
+        fixed = re.sub(
+            rb"(<tiff:Orientation>)\d(</tiff:Orientation>)",
+            lambda m: m.group(1) + str(new).encode() + m.group(2),
+            fixed,
+        )
+        if len(fixed) == len(block):
+            result[start:end] = fixed
+    return bytes(result), current, new
+
+
+def apply_all(od: OneDrive, store, backup_dir: str, progress) -> dict:
+    """Writes every pending rotation, then the hidden list. Returns a summary."""
+    pending = store.pending_rotations()
+    total = len(pending)
+    fixed, skipped, failed = 0, 0, 0
+    for i, p in enumerate(pending, 1):
+        extra = (p["rot"] - p["applied_rot"]) % 360
+        name = p["name"]
+        progress(f"Fixing rotations… {i:,} of {total:,}: {name}")
+        if not name.lower().endswith((".jpg", ".jpeg")):
+            store.mark_failed(p["id"], "Skipped: only JPEG photos can be turned this way")
+            skipped += 1
+            continue
+        try:
+            original = od.download(f"/me/drive/items/{q(p['id'])}/content")
+            safe = "".join(c if c.isalnum() else "_" for c in p["id"])
+            with open(os.path.join(backup_dir, f"{safe}__{name}"), "wb") as f:
+                f.write(original)
+            updated, old_tag, new_tag = retag_jpeg(original, extra)
+            od.replace_content(p["id"], updated)
+            store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag {old_tag} → {new_tag})")
+            fixed += 1
+        except Unsupported as e:
+            store.mark_failed(p["id"], f"Skipped: {e}")
+            skipped += 1
+        except Exception as e:  # noqa: BLE001 - keep going; it can be retried
+            store.mark_failed(p["id"], f"Failed: {e}")
+            failed += 1
+
+    hidden = store.hidden_ids()
+    progress(f"Saving the frame's hidden list ({len(hidden):,} photos)…")
+    od.write_text(HIDDEN_FOLDER, HIDDEN_FILE, "\n".join(hidden) + ("\n" if hidden else ""))
+    return {"fixed": fixed, "skipped": skipped, "failed": failed, "hidden": len(hidden)}

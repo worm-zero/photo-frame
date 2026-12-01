@@ -1,0 +1,63 @@
+# Photo review
+
+A quick visual pass over the photos in your OneDrive **Pictures** folder, to fix photos
+that show the wrong way round and to keep dull ones (whiteboards, notes, documents) off
+the photo frame.
+
+**How it works**
+
+- **One page per year.** Every photo is shown as a thumbnail, in folder order.
+- **Already corrected.** Each photo is shown the way it will look after fixing. Where the
+  AI is confident a photo is the wrong way round, it's already turned (marked **AI turned**).
+  Where it thinks a photo isn't a real photo, it's already dimmed (marked **Hidden**).
+- **No action means "this is right".** Just scroll past.
+- **Click** a photo to turn it a quarter-turn clockwise. Keep clicking until it's right.
+- **Right-click** a photo to hide or unhide it. **⟲** puts a photo back as it is in OneDrive.
+- **Your choices are saved as you go,** so you can stop and carry on another time.
+- **Nothing changes in OneDrive until you press Apply.**
+
+**What Apply does**
+
+- **Turned photos:** only each photo's *rotation tag* is changed (EXIF "Orientation", plus
+  the matching XMP tag if there is one). The picture itself isn't recompressed, and the date
+  taken, camera details and so on are kept. The file is uploaded back over itself.
+- **Safety copies:** OneDrive keeps the previous version (right-click → Version history),
+  and a copy of every original is also kept in `data\backups`.
+- **Hidden photos:** the list is saved to OneDrive as `Photo Frame\hidden.txt`. Photo Frame
+  reads it and leaves those photos out. Nothing is deleted.
+- **Limits:** only JPEG photos can be turned this way. HEIC and RAW (e.g. Nikon .NEF) files
+  are skipped and listed.
+
+## Setting it up (Windows)
+
+1. **Install Python 3.11 or later** from python.org, ticking **Add python.exe to PATH**.
+2. **Copy this folder** (`photo-review`) anywhere on the PC.
+3. **Double-click `run.bat`.**
+   - The first time, it installs what it needs (a few minutes).
+   - It asks whether to add the optional **"not interesting" detector**. Say **Y** to have
+     whiteboards, notes, documents and screenshots spotted for you. It's an extra 1 GB or so.
+   - It then opens the tool in your web browser.
+4. **Sign in:** click **Sign in to OneDrive**, go to microsoft.com/link on your phone,
+   and enter the code shown.
+5. **Scan:** click **Scan OneDrive**.
+   - It lists your Pictures folder, downloads a small preview of each photo, then lets
+     the AI look at every one.
+   - For about 13,000 photos, allow an hour or two the first time. Later scans only
+     handle new photos.
+6. **Review** a year at a time, then click **Apply**.
+
+To use it again later, double-click `run.bat`. Close its black window to stop the tool.
+
+## Good to know
+
+- **Where the tool runs:** everything runs on this PC, at `http://localhost:8765`. No photos
+  are sent anywhere except back to your own OneDrive.
+- **The AI models:**
+  - **Orientation:** ResNeXt-50 from *check_orientation* (V. Iglovikov, Apache 2.0),
+    converted to ONNX.
+  - **"Not interesting" (optional):** OpenAI's CLIP, via open_clip.
+  - Both are downloaded once into `data\models`.
+- **Confidence thresholds:** suggestions are only applied when the AI is at least 80% sure
+  (rotation) or 60% sure ("not interesting"). Hover over a photo to see what it thought.
+- **Your data:** the `data` folder holds your sign-in, the previews, your choices and the
+  backups. Delete it to start completely afresh.

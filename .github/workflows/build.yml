@@ -3,6 +3,11 @@ name: Build Photo Frame
 on:
   push:
     branches: [ main ]
+    # Changes to the review tool or the docs don't need a new frame app.
+    paths-ignore:
+      - 'tools/**'
+      - '**.md'
+      - '.github/**'
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,44 @@
+name: Publish review model
+
+# Builds the photo-review tool's orientation model and publishes it as a
+# pre-release download. A pre-release is never "latest", so the frame's updater
+# ignores it.
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'tools/photo-review/model/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install converter tools
+        run: |
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install timm onnx onnxruntime numpy
+
+      - name: Convert the model
+        run: python tools/photo-review/model/convert.py orientation-resnext50.onnx
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: review-model-1
+          name: "Photo review: orientation model"
+          body: Model file for tools/photo-review (downloaded automatically by the tool). Not an app update. See NOTICE.txt for its source and licence.
+          prerelease: true
+          make_latest: false
+          files: |
+            orientation-resnext50.onnx
+            tools/photo-review/model/NOTICE.txt

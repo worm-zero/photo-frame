@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo review</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --panel: #ffffff; --text: #1c1c1a; --muted: #6b6b66; --line: #e2e2dd;
+    --accent: #2f5fd0; --warn: #b4531a; --ok: #2c7a3f; --tile: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #212120; --text: #ececea; --muted: #9a9a94; --line: #333331;
+            --accent: #7aa2ff; --warn: #f0a26e; --ok: #7bd18f; --tile: #262625; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { display: flex; align-items: center; gap: 12px; padding: 10px 16px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0 8px 0 0; font-weight: 650; }
+  .status { color: var(--muted); flex: 1; min-width: 200px; }
+  .status b { color: var(--text); font-weight: 600; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           padding: 6px 12px; border-radius: 8px; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .years { display: flex; gap: 6px; padding: 0 16px 10px; overflow-x: auto; }
+  .year { white-space: nowrap; padding: 4px 10px; border-radius: 999px; }
+  .year.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .year small { opacity: .75; }
+  .tools { display: flex; gap: 16px; align-items: center; padding: 8px 16px; color: var(--muted); flex-wrap: wrap; }
+  .tools label { display: flex; gap: 6px; align-items: center; cursor: pointer; }
+  .banner { padding: 8px 16px; background: #fff4d6; color: #5a4300; display: none; }
+  .banner.error { background: #fde3e0; color: #7a1d12; }
+  @media (prefers-color-scheme: dark) { .banner { background: #3b3115; color: #f3dc9b; } .banner.error { background: #4a1f1a; color: #f6b9ae; } }
+  main { padding: 12px 16px 60px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
+  .folder { grid-column: 1 / -1; margin: 14px 0 2px; color: var(--muted); font-size: 13px; }
+  .tile { position: relative; aspect-ratio: 1; background: var(--tile); border: 1px solid var(--line);
+          border-radius: 10px; overflow: hidden; cursor: pointer; user-select: none; }
+  .tile img { width: 100%; height: 100%; object-fit: contain; transition: transform .18s ease; display: block; }
+  .tile.hidden img { opacity: .22; filter: grayscale(1); }
+  .tile.changed { border-color: var(--warn); border-width: 2px; }
+  .badge { position: absolute; top: 6px; left: 6px; font-size: 11px; padding: 2px 6px; border-radius: 6px;
+           background: rgba(0,0,0,.62); color: #fff; pointer-events: none; }
+  .badge.ai { background: var(--warn); }
+  .badge.done { background: var(--ok); }
+  .hidetag { position: absolute; inset: auto 0 0 0; text-align: center; font-size: 12px; padding: 4px;
+             background: rgba(0,0,0,.65); color: #fff; pointer-events: none; }
+  .acts { position: absolute; top: 6px; right: 6px; display: none; gap: 4px; }
+  .tile:hover .acts { display: flex; }
+  .acts button { padding: 2px 7px; font-size: 13px; background: rgba(255,255,255,.92); color: #111; border: 0; }
+  .empty { color: var(--muted); padding: 40px 0; text-align: center; }
+  dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); max-width: 460px; }
+  dialog .code { font-size: 28px; letter-spacing: 3px; font-weight: 700; margin: 8px 0 14px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Photo review</h1>
+    <div class="status" id="status">Loading…</div>
+    <button id="signinBtn" hidden>Sign in to OneDrive</button>
+    <button id="scanBtn">Scan OneDrive</button>
+    <button id="applyBtn" class="primary" disabled>Apply changes</button>
+  </div>
+  <div class="years" id="years"></div>
+  <div class="banner" id="banner"></div>
+</header>
+<div class="tools">
+  <span><b>Click</b> a photo to turn it clockwise · <b>Right-click</b> to hide or unhide · <b>⟲</b> puts it back as it was</span>
+  <label><input type="checkbox" id="onlyChanges"> Only show photos that will change</label>
+</div>
+<main><div class="grid" id="grid"></div></main>
+
+<dialog id="signinDlg">
+  <h3 style="margin-top:0">Sign in to OneDrive</h3>
+  <p>On your phone or this computer, go to <a id="signinUrl" target="_blank" rel="noopener">microsoft.com/link</a> and enter:</p>
+  <div class="code" id="signinCode">…</div>
+  <p id="signinNote">Then sign in with your personal Microsoft account and allow access. This window updates by itself.</p>
+  <button id="signinClose">Close</button>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let years = [], year = localStorage.getItem("year"), photos = [], status = {}, polling = null;
+
+async function api(path, body) {
+  const opts = body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  return r.json();
+}
+
+function n(x) { return (x || 0).toLocaleString("en-GB"); }
+
+// ---------- Status bar ----------
+async function refreshStatus() {
+  status = await api("/api/status");
+  const busy = !!status.job;
+  $("signinBtn").hidden = status.signed_in;
+  $("scanBtn").disabled = busy || !status.signed_in;
+  $("scanBtn").textContent = status.photos ? "Check for new photos" : "Scan OneDrive";
+  const changes = status.to_rotate;
+  $("applyBtn").disabled = busy || !status.signed_in || !status.photos;
+  $("applyBtn").textContent = changes ? `Apply: turn ${n(changes)} photo${changes === 1 ? "" : "s"}` : "Apply (save hidden list)";
+
+  let s;
+  if (!status.signed_in) s = "Not signed in. Sign in to start.";
+  else if (!status.photos) s = "Signed in. Press <b>Scan OneDrive</b> to fetch previews and suggestions.";
+  else s = `<b>${n(status.photos)}</b> photos · <b>${n(status.to_rotate)}</b> to turn · <b>${n(status.to_hide)}</b> to hide` +
+           (status.last_apply ? ` · last applied ${status.last_apply}` : "");
+  $("status").innerHTML = s;
+
+  const b = $("banner");
+  if (busy) { b.className = "banner"; b.style.display = "block"; b.textContent = status.message; }
+  else if (status.error) { b.className = "banner error"; b.style.display = "block"; b.textContent = status.error; }
+  else if (status.result && status.result.fixed !== undefined) {
+    const r = status.result;
+    b.className = "banner"; b.style.display = "block";
+    b.textContent = `Applied: ${n(r.fixed)} turned, ${n(r.skipped)} skipped, ${n(r.failed)} failed, ${n(r.hidden)} on the frame's hidden list.` +
+      (r.failed ? " Press Apply again to retry the failed ones." : "");
+  } else b.style.display = "none";
+
+  clearTimeout(polling);
+  polling = setTimeout(async () => {
+    const wasBusy = busy;
+    await refreshStatus();
+    if (wasBusy && !status.job) { await loadYears(); await loadYear(year); }
+  }, busy ? 1500 : 8000);
+}
+
+// ---------- Sign-in ----------
+$("signinBtn").onclick = async () => {
+  const r = await api("/api/signin", {});
+  if (r.error) { alert("Couldn't reach Microsoft: " + r.error); return; }
+  $("signinCode").textContent = r.code;
+  $("signinUrl").href = r.url; $("signinUrl").textContent = r.url.replace("https://", "");
+  $("signinDlg").showModal();
+  const tick = async () => {
+    if (!$("signinDlg").open) return;
+    const p = await api("/api/signin");
+    if (p.state === "done") { $("signinDlg").close(); refreshStatus(); return; }
+    if (p.state === "expired" || p.state === "error") { $("signinNote").textContent = "That didn't work (" + (p.error || "code expired") + "). Close this and try again."; return; }
+    setTimeout(tick, 3000);
+  };
+  setTimeout(tick, 3000);
+};
+$("signinClose").onclick = () => $("signinDlg").close();
+
+// ---------- Scan / apply ----------
+$("scanBtn").onclick = async () => { await api("/api/scan", {}); refreshStatus(); };
+$("applyBtn").onclick = async () => {
+  const msg = `Turn ${n(status.to_rotate)} photo(s) in OneDrive and put ${n(status.to_hide)} on the frame's hidden list?\n\n` +
+    "Only each photo's rotation tag is changed; the pictures themselves aren't recompressed. " +
+    "A copy of each original is kept in the tool's backups folder, and OneDrive keeps the previous version too.";
+  if (!confirm(msg)) return;
+  await api("/api/apply", {});
+  refreshStatus();
+};
+
+// ---------- Years ----------
+async function loadYears() {
+  years = await api("/api/years");
+  if (!years.find((y) => y.year === year)) year = years.length ? years[0].year : null;
+  const box = $("years"); box.innerHTML = "";
+  for (const y of years) {
+    const btn = document.createElement("button");
+    btn.className = "year" + (y.year === year ? " on" : "");
+    const extra = [y.to_rotate ? `${n(y.to_rotate)}↻` : "", y.hidden ? `${n(y.hidden)} hidden` : ""].filter(Boolean).join(" ");
+    btn.innerHTML = `${y.year} <small>${n(y.count)}${extra ? " · " + extra : ""}</small>`;
+    btn.onclick = () => loadYear(y.year);
+    box.appendChild(btn);
+  }
+}
+
+async function loadYear(y) {
+  if (!y) { $("grid").innerHTML = '<div class="empty">No photos yet.</div>'; return; }
+  year = y; localStorage.setItem("year", y);
+  for (const b of $("years").children) b.classList.toggle("on", b.textContent.startsWith(y + " "));
+  photos = await api("/api/photos?year=" + encodeURIComponent(y));
+  render();
+  window.scrollTo(0, 0);
+}
+
+// ---------- Grid ----------
+function render() {
+  const grid = $("grid"); grid.innerHTML = "";
+  const only = $("onlyChanges").checked;
+  let lastFolder = null, shown = 0;
+  for (const p of photos) {
+    if (only && !(p.rot !== p.applied_rot || p.hide)) continue;
+    if (p.folder !== lastFolder) {
+      const f = document.createElement("div"); f.className = "folder"; f.textContent = p.folder;
+      grid.appendChild(f); lastFolder = p.folder;
+    }
+    grid.appendChild(tile(p)); shown++;
+  }
+  if (!shown) grid.innerHTML = `<div class="empty">${only ? "Nothing will change in " + year + "." : "No photos."}</div>`;
+}
+
+function tile(p) {
+  const t = document.createElement("div");
+  t.className = "tile"; t.dataset.id = p.id;
+  const img = document.createElement("img");
+  img.loading = "lazy"; img.decoding = "async";
+  img.src = p.thumb === 1 ? "/thumb/" + encodeURIComponent(p.id) : "";
+  img.alt = p.name;
+  t.appendChild(img);
+  const acts = document.createElement("div"); acts.className = "acts";
+  const reset = document.createElement("button"); reset.textContent = "⟲"; reset.title = "Back to how it is in OneDrive";
+  reset.onclick = (e) => { e.stopPropagation(); decide(p, { reset: true }); };
+  const hide = document.createElement("button"); hide.textContent = "✕"; hide.title = "Hide or unhide";
+  hide.onclick = (e) => { e.stopPropagation(); decide(p, { hide: !p.hide }); };
+  acts.append(reset, hide);
+  t.appendChild(acts);
+  t.onclick = () => decide(p, { rot: (p.rot + 90) % 360 });
+  t.oncontextmenu = (e) => { e.preventDefault(); decide(p, { hide: !p.hide }); };
+  paint(t, p);
+  return t;
+}
+
+function paint(t, p) {
+  t.querySelector("img").style.transform = `rotate(${p.rot}deg)`;
+  t.classList.toggle("hidden", !!p.hide);
+  t.classList.toggle("changed", p.rot !== p.applied_rot);
+  t.querySelectorAll(".badge,.hidetag").forEach((e) => e.remove());
+  let badge = null;
+  if (p.rot !== p.applied_rot && p.user_rot === null) badge = ["ai", "AI turned"];
+  else if (p.rot !== p.applied_rot) badge = ["", "Will turn"];
+  else if (p.applied_rot) badge = ["done", "Fixed"];
+  if (badge) { const b = document.createElement("div"); b.className = "badge " + badge[0]; b.textContent = badge[1]; t.appendChild(b); }
+  if (p.hide) {
+    const h = document.createElement("div"); h.className = "hidetag";
+    h.textContent = p.user_hide === null && p.ai_doc_label ? "Hidden (AI: " + p.ai_doc_label.replace(/^an? (photo of an? )?/, "") + ")" : "Hidden";
+    t.appendChild(h);
+  }
+  const ai = [];
+  if (p.ai_rot_conf !== null) ai.push(`AI: turn ${p.ai_rot}° (${Math.round(p.ai_rot_conf * 100)}% sure)`);
+  if (p.ai_doc !== null) ai.push(`AI: ${Math.round(p.ai_doc * 100)}% likely not a real photo`);
+  t.title = `${p.folder}/${p.name}\n${p.taken || "No date"}` + (ai.length ? "\n" + ai.join("\n") : "") + (p.apply_note ? "\n" + p.apply_note : "");
+}
+
+async function decide(p, change) {
+  if (change.reset) { p.user_rot = 0; p.rot = 0; }
+  if (change.rot !== undefined) { p.user_rot = change.rot; p.rot = change.rot; }
+  if (change.hide !== undefined) { p.user_hide = change.hide ? 1 : 0; p.hide = change.hide ? 1 : 0; }
+  const t = document.querySelector(`.tile[data-id="${CSS.escape(p.id)}"]`);
+  if (t) paint(t, p);
+  await api("/api/decide", { id: p.id, ...change });
+  clearTimeout(decide.timer);
+  decide.timer = setTimeout(() => { refreshStatus(); loadYears(); }, 800);
+}
+
+$("onlyChanges").onchange = render;
+
+(async () => { await refreshStatus(); await loadYears(); await loadYear(year); })();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+orientation-resnext50.onnx
+
+A ResNeXt-50 photo-orientation classifier (4 classes: 0, 90, 180, 270 degrees),
+converted to ONNX from the pre-trained weights of "check_orientation" by Vladimir
+Iglovikov (https://github.com/ternaus/check_orientation, release v0.0.3),
+licensed under the Apache License, Version 2.0:
+http://www.apache.org/licenses/LICENSE-2.0
+
+Converted without modification of the weights, for use by the photo-review tool
+in this repository.

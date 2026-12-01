@@ -1,0 +1,4 @@
+# Optional: lets the tool spot "not interesting" photos (whiteboards, notes, documents...).
+# About 1 GB to download and install.
+torch>=2.2
+open_clip_torch>=2.24
