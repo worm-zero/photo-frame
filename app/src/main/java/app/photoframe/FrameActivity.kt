@@ -215,19 +215,75 @@ class FrameActivity : Activity() {
     /** Long-press menu. The photo is captured now, in case the slideshow moves on while it is open. */
     private fun showMenu() {
         val current = trail.getOrNull(pos)
+        val whereLabel = "Where is this photo?"
         val rotateLabel = "Rotate this photo"
         val hideLabel = "Hide this photo from the frame"
         val settingsLabel = "Settings"
-        val items = if (current != null) arrayOf(rotateLabel, hideLabel, settingsLabel) else arrayOf(settingsLabel)
+        val items = if (current != null) {
+            arrayOf(whereLabel, rotateLabel, hideLabel, settingsLabel)
+        } else {
+            arrayOf(settingsLabel)
+        }
         AlertDialog.Builder(this)
             .setItems(items) { _, which ->
                 when {
+                    current != null && items[which] == whereLabel -> showWhere(current)
                     current != null && items[which] == rotateLabel -> showRotateMenu(current)
                     current != null && items[which] == hideLabel -> hide(current)
                     else -> startActivity(Intent(this, SettingsActivity::class.java))
                 }
             }
             .show()
+    }
+
+    /** Looks the photo up in OneDrive and shows its folder, name, date and size. */
+    private fun showWhere(photo: PhotoQueue.Photo) {
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Where is this photo?")
+            .setMessage("Looking it up in OneDrive…")
+            .setPositiveButton("Close", null)
+            .show()
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    val id = idOf(photo)
+                    if (id.isEmpty()) {
+                        "This photo is no longer in your OneDrive photo list."
+                    } else {
+                        describe(
+                            app.graph.getJson(
+                                "https://graph.microsoft.com/v1.0/me/drive/items/${android.net.Uri.encode(id)}" +
+                                    "?\$select=name,size,parentReference,photo",
+                            ),
+                        )
+                    }
+                } catch (e: Exception) {
+                    "Couldn't reach OneDrive to look it up. Check the Wi-Fi and try again.\n\n(${e.message})"
+                }
+            }
+            if (dialog.isShowing) dialog.setMessage(text)
+        }
+    }
+
+    private fun describe(item: org.json.JSONObject): String {
+        // e.g. "/drive/root:/Pictures/Andy's%20Photos/2009%20Cornwall"
+        val rawPath = item.optJSONObject("parentReference")?.optString("path").orEmpty()
+        val folder = android.net.Uri.decode(rawPath.substringAfter("root:", rawPath))
+            .trim('/')
+            .split('/')
+            .filter { it.isNotEmpty() }
+            .joinToString(" › ")
+            .ifEmpty { "OneDrive (top level)" }
+        val sb = StringBuilder()
+        sb.append("Folder\n").append(folder).append("\n\n")
+        sb.append("File\n").append(item.optString("name")).append("\n\n")
+        val taken = item.optJSONObject("photo")?.optString("takenDateTime").orEmpty()
+        if (taken.length >= 10 && taken != "null") {
+            sb.append("Taken\n").append(formatDate(taken.substring(0, 10))).append("\n\n")
+        }
+        val mb = item.optLong("size") / 1_048_576.0
+        if (mb > 0) sb.append("Size\n").append("%.1f MB".format(mb))
+        return sb.toString().trimEnd()
     }
 
     /** Turns a photo on the frame only; nothing is changed in OneDrive. */

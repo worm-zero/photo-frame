@@ -20,8 +20,8 @@ the screen off overnight.
 - **Screen schedule.** By default the screen is on 07:00 to 22:30. You can change the times
   in settings or turn the schedule off.
 - **Controls.** Tap the right of the screen for the next photo, or the left third to go back
-  through the last 50 photos shown. Long-press for a menu: rotate this photo, hide it (it never
-  appears again), or open settings. Rotating and hiding only affect the frame; nothing is
+  through the last 50 photos shown. Long-press for a menu: see where the photo is in OneDrive,
+  rotate it, hide it (it never appears again), or open settings. Rotating and hiding only affect the frame; nothing is
   changed in OneDrive.
 
 ---

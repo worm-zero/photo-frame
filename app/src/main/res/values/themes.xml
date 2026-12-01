@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Standard Material 3 look for Settings; follows the tablet's light/dark mode. -->
+    <style name="Theme.PhotoFrame.Settings" parent="Theme.Material3.DayNight" />
+</resources>

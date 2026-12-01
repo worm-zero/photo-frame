@@ -47,7 +47,7 @@
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="Photo Frame settings"
-            android:theme="@android:style/Theme.DeviceDefault" />
+            android:theme="@style/Theme.PhotoFrame.Settings" />
 
         <receiver
             android:name=".WakeReceiver"
