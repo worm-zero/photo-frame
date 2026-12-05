@@ -6,6 +6,10 @@ Run it from this folder:
         Reads OneDrive and writes a report to data\\duplicates.html. Changes nothing.
     .\\.venv\\Scripts\\python.exe duplicates.py --keep "zenfolio_mirror"
         Never suggest deleting folders whose path contains this text (repeatable).
+    .\\.venv\\Scripts\\python.exe duplicates.py --clean "Andy's Photos/Camera"
+        Treat another dumping-ground folder like Camera Roll (repeatable).
+    .\\.venv\\Scripts\\python.exe duplicates.py --everywhere
+        Look at your whole OneDrive, not just Pictures.
     .\\.venv\\Scripts\\python.exe duplicates.py --delete
         After the report, offers to move the duplicate files in Camera Roll to the
         OneDrive recycle bin (asks you to type DELETE first). Whole folders are left
@@ -21,7 +25,9 @@ Which copy is kept, when there's a choice:
   4. folders named like temporary copies (temp, copy, backup…)
   5. Camera Roll, where the phone puts everything by default
 Camera Roll is cleaned file by file rather than as a whole folder, because the phone
-keeps uploading new photos there.
+keeps uploading new photos there. A folder is only offered for deletion when every file
+in it has a copy in a folder at least as high on that list, so a year folder is never
+deleted in favour of a temporary or camera copy.
 """
 
 import argparse
@@ -93,8 +99,9 @@ def list_drive(od: OneDrive):
     return root["id"], pics["id"], folders, files
 
 
-def analyse(root_id, pics_id, folders, items, keep_terms=()):
+def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), everywhere=False):
     keep_terms = [k.lower() for k in keep_terms if k.strip()]
+    clean_terms = [c.lower().strip("/") for c in clean_terms if c.strip()]
     chain = {}
 
     def chain_of(fid):
@@ -120,7 +127,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
         return [folders[a][0].lower() for a in chain_of(fid)]
 
     def in_clean_area(fid):
-        return any(n in CLEAN for n in names_of(fid))
+        return any(n in CLEAN for n in names_of(fid)) or any(c in path_of(fid).lower() for c in clean_terms)
 
     # Folders you asked to keep, and every folder above them (deleting those would take
     # the kept folder with them).
@@ -129,7 +136,14 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
         if any(k in path_of(fid).lower() for k in keep_terms):
             kept_folders.update(chain_of(fid))
 
+    tier_cache = {}
+
     def tier(fid):
+        if fid not in tier_cache:
+            tier_cache[fid] = _tier(fid)
+        return tier_cache[fid]
+
+    def _tier(fid):
         """Lower tiers are deleted first; higher ones are the copies to keep."""
         if fid in kept_folders:
             return 4
@@ -149,6 +163,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
         parent = (it.get("parentReference") or {}).get("id")
         if parent not in folders:
             continue
+        if not everywhere and pics_id not in chain_of(parent):
+            continue
         files.append({"id": it["id"], "name": it.get("name", ""), "folder": parent,
                       "size": it.get("size") or 0, "key": file_key(it)})
 
@@ -159,14 +175,15 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
     total, covered, size = Counter(), Counter(), Counter()
     members = defaultdict(list)  # folder -> indexes of files anywhere beneath it
     for i, f in enumerate(files):
-        # Only copies outside Camera Roll count: Camera Roll is what's being cleared out.
-        other_chains = [set(chain_of(files[j]["folder"])) for j in where[f["key"]]
-                        if j != i and not in_clean_area(files[j]["folder"])]
+        # Only copies outside Camera Roll count (that's being cleared out), and only copies
+        # in folders at least as high on the keep list as the folder being considered.
+        others = [(set(chain_of(files[j]["folder"])), tier(files[j]["folder"])) for j in where[f["key"]]
+                  if j != i and not in_clean_area(files[j]["folder"])]
         for anc in chain_of(f["folder"]):
             total[anc] += 1
             size[anc] += f["size"]
             members[anc].append(i)
-            if any(anc not in oc for oc in other_chains):
+            if any(anc not in oc and t >= tier(anc) for oc, t in others):
                 covered[anc] += 1
 
     # ---- Whole folders ----
@@ -187,7 +204,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
         gone = set(chosen) | {fid}
         ok = all(
             any(not deleted(files[j]["folder"], gone) for j in where[files[i]["key"]]
-                if j != i and not in_clean_area(files[j]["folder"]))
+                if j != i and not in_clean_area(files[j]["folder"]) and tier(files[j]["folder"]) >= tier(fid))
             for i in members[fid]
         )
         (chosen if ok else held).append(fid)
@@ -216,7 +233,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
         tally, outside_pics = Counter(), 0
         for i in members[fid]:
             keep = {files[j]["folder"] for j in where[files[i]["key"]]
-                    if j != i and not gone_file(j) and not in_clean_area(files[j]["folder"])}
+                    if j != i and not gone_file(j) and not in_clean_area(files[j]["folder"])
+                    and tier(files[j]["folder"]) >= tier(fid)}
             for d in keep:
                 tally[path_of(d)] += 1
             if pics_id in chain_of(fid) and keep and not any(pics_id in chain_of(d) for d in keep):
@@ -250,7 +268,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=()):
     partial.sort(key=lambda r: (-r["dupes"] / r["files"], r["path"]))
 
     weak = sum(1 for f in files if f["key"][0] == "name+size")
-    return {"files": len(files), "junk": junk, "weak": weak, "safe": safe, "held": held_rows,
+    return {"scope": "your whole OneDrive" if everywhere else "Pictures",
+            "cleaned": ["Camera Roll"] + list(clean_terms), "files": len(files), "junk": junk, "weak": weak, "safe": safe, "held": held_rows,
             "partial": partial[:60], "clean": clean}
 
 
@@ -298,7 +317,7 @@ th{{background:#f4f4f4}} .dim{{color:#777}} .warn{{color:#b45309}} summary{{curs
 code{{background:#f4f4f4;padding:2px 5px}}
 </style>
 <h1>Duplicates in your OneDrive</h1>
-<p class=dim>Checked {r['files']:,} files on {time.strftime('%d %b %Y %H:%M')}. Nothing has been changed.
+<p class=dim>Checked {r['files']:,} files in {e(r['scope'])} on {time.strftime('%d %b %Y %H:%M')}. Nothing has been changed.
 Files match when their content is identical, whatever they are called.
 {f"{r['weak']:,} files had no fingerprint and were matched on name and size instead." if r['weak'] else ""}
 When there's a choice, copies in year folders (such as 2014) are kept, and Camera Roll and temporary-looking
@@ -309,7 +328,7 @@ folders are cleared first.{e(kept_note)}</p>
 along with the Camera Roll files below. Deleted folders go to the OneDrive recycle bin first.</p>
 <table><tr><th>Folder</th><th>Files</th><th>Size</th><th>The copies you keep are in</th></tr>{rows_safe or "<tr><td colspan=4>None found.</td></tr>"}</table>
 
-<h2>Duplicate files in Camera Roll ({len(clean):,} files, {gb(sum(c['size'] for c in clean))})</h2>
+<h2>Duplicate files in {e(", ".join(r["cleaned"]))} ({len(clean):,} files, {gb(sum(c['size'] for c in clean))})</h2>
 <p>These are already filed somewhere else. To move them all to the OneDrive recycle bin, run
 <code>.\\.venv\\Scripts\\python.exe duplicates.py --delete</code>. The full list is in
 <code>data\\camera-roll-duplicates.csv</code>. Photos only in Camera Roll are left alone.</p>
@@ -364,6 +383,10 @@ def main():
     ap = argparse.ArgumentParser(description="Find duplicate folders and files in OneDrive.")
     ap.add_argument("--keep", action="append", default=[], metavar="TEXT",
                     help="never suggest deleting folders whose path contains TEXT")
+    ap.add_argument("--clean", action="append", default=[], metavar="TEXT",
+                    help="treat folders whose path contains TEXT like Camera Roll")
+    ap.add_argument("--everywhere", action="store_true",
+                    help="look at the whole OneDrive, not just Pictures")
     ap.add_argument("--delete", action="store_true",
                     help="offer to move the duplicate Camera Roll files to the recycle bin")
     args = ap.parse_args()
@@ -380,7 +403,7 @@ def main():
         print("Not signed in. Start the review tool with run.bat, sign in, then run this again.")
         sys.exit(1)
     say("Comparing files…")
-    result = analyse(root_id, pics_id, folders, items, args.keep)
+    result = analyse(root_id, pics_id, folders, items, args.keep, args.clean, args.everywhere)
     write_report(result, args.keep)
     print(f"\rDone: {len(result['safe'])} folder(s) safe to delete, "
           f"{len(result['clean']):,} duplicate file(s) in Camera Roll. Report: {REPORT}".ljust(110))
