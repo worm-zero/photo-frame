@@ -80,7 +80,7 @@ def list_drive(od: OneDrive):
     root = od.get_json("/me/drive/root?$select=id")
     pics = od.get_json("/me/drive/special/photos?$select=id")
     folders, files = {}, []
-    url = "/me/drive/root/delta?$select=id,name,file,folder,deleted,parentReference,size"
+    url = "/me/drive/root/delta?$select=id,name,file,folder,deleted,parentReference,size,photo"
     seen = 0
     while url:
         page = od.get_json(url)
