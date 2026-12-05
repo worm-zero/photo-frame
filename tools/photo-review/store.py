@@ -119,12 +119,17 @@ class Store:
 
     # ---- Applying ----
 
-    def pending_rotations(self):
+    def pending_rotations(self, year=None):
+        """Photos still to turn (only JPEGs can be), optionally for one year."""
         return self.query(
             f"""
-            SELECT * FROM (SELECT id, name, folder, size, applied_rot, {EFFECTIVE} FROM photos)
-            WHERE rot != applied_rot ORDER BY folder, name
-            """
+            SELECT * FROM (SELECT id, name, folder, year, size, applied_rot, {EFFECTIVE} FROM photos)
+            WHERE rot != applied_rot
+              AND (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')
+              AND (? IS NULL OR year = ?)
+            ORDER BY folder, name
+            """,
+            (year, year),
         )
 
     def hidden_ids(self):

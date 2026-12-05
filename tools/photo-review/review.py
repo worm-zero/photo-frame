@@ -86,8 +86,8 @@ def do_scan(progress):
     return {"photos": len(photos), "removed": gone}
 
 
-def do_apply(progress):
-    result = fixer.apply_all(od, store, BACKUPS, progress)
+def do_apply(progress, year=None):
+    result = fixer.apply_all(od, store, BACKUPS, progress, year=year)
     store.set_meta("last_apply", time.strftime("%d %b %Y %H:%M"))
     return result
 
@@ -149,7 +149,10 @@ def api_signout():
 @app.get("/api/status")
 def api_status():
     pending = store.pending_rotations()
+    year = request.args.get("year")
     return jsonify(
+        year=year,
+        to_rotate_year=len(store.pending_rotations(year)) if year else None,
         signed_in=od.signed_in,
         job=job["name"],
         message=job["message"],
@@ -175,7 +178,8 @@ def api_scan():
 def api_apply():
     if not od.signed_in:
         return jsonify(error="Sign in first."), 400
-    return jsonify(started=run_job("apply", do_apply))
+    year = (request.get_json(silent=True) or {}).get("year")
+    return jsonify(started=run_job("apply", lambda progress: do_apply(progress, year)))
 
 
 # ---- Gallery ----

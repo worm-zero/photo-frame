@@ -103,9 +103,10 @@ def _fix_one(od: OneDrive, store, backup_dir: str, p: dict) -> str:
         return "failed"
 
 
-def apply_all(od: OneDrive, store, backup_dir: str, progress, workers: int = 4) -> dict:
-    """Writes every pending rotation (a few at once), then the hidden list. Returns a summary."""
-    pending = store.pending_rotations()
+def apply_all(od: OneDrive, store, backup_dir: str, progress, workers: int = 4, year=None) -> dict:
+    """Writes the pending rotations (for one year, or all), a few at once, then the hidden
+    list. Returns a summary."""
+    pending = store.pending_rotations(year)
     total = len(pending)
     counts = {"fixed": 0, "skipped": 0, "failed": 0}
     with ThreadPoolExecutor(max_workers=workers) as pool:

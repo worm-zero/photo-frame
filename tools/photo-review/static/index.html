@@ -97,14 +97,14 @@ function n(x) { return (x || 0).toLocaleString("en-GB"); }
 
 // ---------- Status bar ----------
 async function refreshStatus() {
-  status = await api("/api/status");
+  status = await api("/api/status" + (year ? "?year=" + encodeURIComponent(year) : ""));
   const busy = !!status.job;
   $("signinBtn").hidden = status.signed_in;
   $("scanBtn").disabled = busy || !status.signed_in;
   $("scanBtn").textContent = status.photos ? "Check for new photos" : "Scan OneDrive";
-  const changes = status.to_rotate;
-  $("applyBtn").disabled = busy || !status.signed_in || !status.photos;
-  $("applyBtn").textContent = changes ? `Apply: turn ${n(changes)} photo${changes === 1 ? "" : "s"}` : "Apply (save hidden list)";
+  const changes = status.to_rotate_year || 0;
+  $("applyBtn").disabled = busy || !status.signed_in || !status.photos || !year;
+  $("applyBtn").textContent = changes ? `Apply ${year}: turn ${n(changes)} photo${changes === 1 ? "" : "s"}` : `Apply ${year || ""} (save hidden list)`;
 
   let s;
   if (!status.signed_in) s = "Not signed in. Sign in to start.";
@@ -152,11 +152,12 @@ $("signinClose").onclick = () => $("signinDlg").close();
 // ---------- Scan / apply ----------
 $("scanBtn").onclick = async () => { await api("/api/scan", {}); refreshStatus(); };
 $("applyBtn").onclick = async () => {
-  const msg = `Turn ${n(status.to_rotate)} photo(s) in OneDrive and put ${n(status.to_hide)} on the frame's hidden list?\n\n` +
+  const msg = `Turn ${n(status.to_rotate_year || 0)} photo(s) from ${year} in OneDrive, and save the frame's hidden list ` +
+    `(${n(status.to_hide)} photos across all years)?\n\nOther years aren't changed until you apply them.\n\n` +
     "Only each photo's rotation tag is changed; the pictures themselves aren't recompressed. " +
     "A copy of each original is kept in the tool's backups folder, and OneDrive keeps the previous version too.";
   if (!confirm(msg)) return;
-  await api("/api/apply", {});
+  await api("/api/apply", { year });
   refreshStatus();
 };
 
@@ -178,6 +179,7 @@ async function loadYears() {
 async function loadYear(y) {
   if (!y) { $("grid").innerHTML = '<div class="empty">No photos yet.</div>'; return; }
   year = y; localStorage.setItem("year", y);
+  refreshStatus();
   for (const b of $("years").children) b.classList.toggle("on", b.textContent.startsWith(y + " "));
   photos = await api("/api/photos?year=" + encodeURIComponent(y));
   render();
@@ -227,7 +229,9 @@ function paint(t, p) {
   t.classList.toggle("changed", p.rot !== p.applied_rot);
   t.querySelectorAll(".badge,.hidetag").forEach((e) => e.remove());
   let badge = null;
-  if (p.rot !== p.applied_rot && p.user_rot === null) badge = ["ai", "AI turned"];
+  const jpeg = /\.jpe?g$/i.test(p.name);
+  if (p.rot !== p.applied_rot && !jpeg) badge = ["", "Can't turn (not JPEG)"];
+  else if (p.rot !== p.applied_rot && p.user_rot === null) badge = ["ai", "AI turned"];
   else if (p.rot !== p.applied_rot) badge = ["", "Will turn"];
   else if (p.applied_rot) badge = ["done", "Fixed"];
   if (badge) { const b = document.createElement("div"); b.className = "badge " + badge[0]; b.textContent = badge[1]; t.appendChild(b); }
