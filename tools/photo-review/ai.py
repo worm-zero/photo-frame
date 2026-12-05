@@ -124,16 +124,20 @@ class DocumentModel:
         return out
 
 
-def run(store, thumb_path_of, model_dir: str, progress, batch_size: int = 16):
-    """Adds suggestions for every photo that has a preview but no suggestion yet."""
+def run(store, thumb_path_of, model_dir: str, progress, batch_size: int = 16, spot_not_interesting: bool = False):
+    """Adds suggestions for every photo that has a preview but no suggestion yet.
+    The "not interesting" check only runs when switched on in data\\config.json."""
     orient = OrientationModel(model_dir, progress)
-    try:
-        docs = DocumentModel(progress)
-    except Exception as e:  # noqa: BLE001 - optional extra
-        docs = None
-        store.set_meta("doc_model", f"off ({type(e).__name__})")
+    docs = None
+    if not spot_not_interesting:
+        store.set_meta("doc_model", "off (switched off in settings)")
     else:
-        store.set_meta("doc_model", "on")
+        try:
+            docs = DocumentModel(progress)
+        except Exception as e:  # noqa: BLE001 - optional extra
+            store.set_meta("doc_model", f"off ({type(e).__name__})")
+        else:
+            store.set_meta("doc_model", "on")
 
     if docs:
         todo = store.query("SELECT id FROM photos WHERE thumb = 1 AND (ai_rot IS NULL OR ai_doc IS NULL)")

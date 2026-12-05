@@ -55,7 +55,9 @@ To use it again later, double-click `run.bat`. Close its black window to stop th
 - **The AI models:**
   - **Orientation:** ResNeXt-50 from *check_orientation* (V. Iglovikov, Apache 2.0),
     converted to ONNX.
-  - **"Not interesting" (optional):** OpenAI's CLIP, via open_clip.
+  - **"Not interesting" (optional):** OpenAI's CLIP, via open_clip. It flagged too many real
+    photos, so it is **off by default**. To switch it on, create `data\config.json`
+    containing `{"spot_not_interesting": true}`.
   - Both are downloaded once into `data\models`.
 - **Confidence thresholds:** suggestions are only applied when the AI is at least 80% sure
   (rotation) or 60% sure ("not interesting"). Hover over a photo to see what it thought.

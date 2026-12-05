@@ -80,7 +80,8 @@ def do_scan(progress):
             progress(f"Saving the photo list… {i:,} of {len(photos):,}")
     gone = store.drop_unseen()
     scanner.fetch_thumbnails(od, store, THUMBS, progress)
-    ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress)
+    ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress,
+           spot_not_interesting=bool(config.get("spot_not_interesting", False)))
     store.set_meta("last_scan", time.strftime("%d %b %Y %H:%M"))
     return {"photos": len(photos), "removed": gone}
 
