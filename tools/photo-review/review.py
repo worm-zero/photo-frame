@@ -207,8 +207,10 @@ def thumb(photo_id):
     path = scanner.thumb_path(THUMBS, photo_id)
     if not os.path.exists(path):
         abort(404)
-    resp = send_file(path, mimetype="image/jpeg")
-    resp.headers["Cache-Control"] = "max-age=86400"
+    # Previews can be remade (e.g. after a corrupt tag is reset), so the browser must
+    # check for a newer one each time rather than reuse what it has.
+    resp = send_file(path, mimetype="image/jpeg", conditional=True)
+    resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 
