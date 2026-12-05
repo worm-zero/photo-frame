@@ -12,6 +12,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import piexif
+from PIL import Image, ImageOps
 
 from onedrive import OneDrive, q
 
@@ -25,6 +26,35 @@ HIDDEN_FILE = "hidden.txt"
 
 class Unsupported(Exception):
     pass
+
+
+class CorruptTag(Exception):
+    """The rotation tag holds a nonsense value. OneDrive still turns the preview by some
+    amount, so a suggestion made from that preview can't be converted into a tag."""
+
+    def __init__(self, value):
+        super().__init__(f"corrupt rotation tag ({value})")
+        self.value = value
+
+
+RESET_NOTE = "Corrupt rotation tag ({}) reset to upright; press Check for new photos, then review again"
+PREVIEW_SIZE = 400
+
+
+def write_preview(data: bytes, path: str):
+    """Makes the review tool's preview from the file itself (as a viewer obeying its tag
+    would show it), so a reset photo doesn't depend on OneDrive refreshing its preview."""
+    with Image.open(io.BytesIO(data)) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        ImageOps.fit(im, (PREVIEW_SIZE, PREVIEW_SIZE)).save(path, "JPEG", quality=85)
+
+
+def reset_photo(od: OneDrive, store, photo_id: str, original: bytes, old_value, preview_path: str):
+    """Clears a corrupt tag (writes "upright") and queues the photo for a fresh AI look."""
+    updated, _, _ = retag_jpeg(original, 0, force_tag=1)
+    od.replace_content(photo_id, updated)
+    write_preview(updated, preview_path)
+    store.reset_for_review(photo_id, RESET_NOTE.format(old_value))
 
 
 def _xmp_segments(data: bytes):
@@ -41,8 +71,9 @@ def _xmp_segments(data: bytes):
         pos = seg_end
 
 
-def retag_jpeg(data: bytes, extra_cw: int):
-    """Turns a JPEG by changing only its rotation tag. Returns (new bytes, old tag, new tag)."""
+def retag_jpeg(data: bytes, extra_cw: int, force_tag=None):
+    """Turns a JPEG by changing only its rotation tag. Returns (new bytes, old tag, new tag).
+    With force_tag, writes that tag instead (used to clear corrupt tags)."""
     if not data.startswith(b"\xff\xd8"):
         raise Unsupported("not a JPEG")
     try:
@@ -55,11 +86,12 @@ def retag_jpeg(data: bytes, extra_cw: int):
     if current in (2, 4, 5, 7):
         raise Unsupported(f"mirrored orientation tag ({current})")
     original = current
-    if current not in TAG_TO_DEG:
-        # A corrupt value (some cameras write numbers like 56624). Viewers, OneDrive's
-        # previews and the AI all treat it as "no rotation", so start from upright.
-        current = 1
-    new = DEG_TO_TAG[(TAG_TO_DEG[current] + extra_cw) % 360]
+    if force_tag is not None:
+        new = force_tag
+    elif current not in TAG_TO_DEG:
+        raise CorruptTag(current)
+    else:
+        new = DEG_TO_TAG[(TAG_TO_DEG[current] + extra_cw) % 360]
     exif["0th"][piexif.ImageIFD.Orientation] = new
     try:
         exif_bytes = piexif.dump(exif)
@@ -86,7 +118,7 @@ def retag_jpeg(data: bytes, extra_cw: int):
     return bytes(result), original, new
 
 
-def _fix_one(od: OneDrive, store, backup_dir: str, p: dict) -> str:
+def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str:
     """Turns one photo. Returns "fixed", "skipped" or "failed"."""
     extra = (p["rot"] - p["applied_rot"]) % 360
     name = p["name"]
@@ -98,7 +130,12 @@ def _fix_one(od: OneDrive, store, backup_dir: str, p: dict) -> str:
         safe = "".join(c if c.isalnum() else "_" for c in p["id"])
         with open(os.path.join(backup_dir, f"{safe}__{name}"), "wb") as f:
             f.write(original)
-        updated, old_tag, new_tag = retag_jpeg(original, extra)
+        try:
+            updated, old_tag, new_tag = retag_jpeg(original, extra)
+        except CorruptTag as e:
+            # Put the photo back to its plain, untagged orientation and let the AI look again.
+            reset_photo(od, store, p["id"], original, e.value, preview_path(p["id"]))
+            return "reset"
         od.replace_content(p["id"], updated)
         store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag {old_tag} → {new_tag})")
         return "fixed"
@@ -110,14 +147,14 @@ def _fix_one(od: OneDrive, store, backup_dir: str, p: dict) -> str:
         return "failed"
 
 
-def apply_all(od: OneDrive, store, backup_dir: str, progress, workers: int = 4, year=None) -> dict:
+def apply_all(od: OneDrive, store, backup_dir: str, progress, preview_path, workers: int = 4, year=None) -> dict:
     """Writes the pending rotations (for one year, or all), a few at once, then the hidden
     list. Returns a summary."""
     pending = store.pending_rotations(year)
     total = len(pending)
-    counts = {"fixed": 0, "skipped": 0, "failed": 0}
+    counts = {"fixed": 0, "skipped": 0, "failed": 0, "reset": 0}
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        futures = [pool.submit(_fix_one, od, store, backup_dir, p) for p in pending]
+        futures = [pool.submit(_fix_one, od, store, backup_dir, preview_path, p) for p in pending]
         for i, fut in enumerate(as_completed(futures), 1):
             counts[fut.result()] += 1
             progress(f"Fixing rotations… {i:,} of {total:,} done")
@@ -126,4 +163,4 @@ def apply_all(od: OneDrive, store, backup_dir: str, progress, workers: int = 4, 
     hidden = store.hidden_ids()
     progress(f"Saving the frame's hidden list ({len(hidden):,} photos)…")
     od.write_text(HIDDEN_FOLDER, HIDDEN_FILE, "\n".join(hidden) + ("\n" if hidden else ""))
-    return {"fixed": fixed, "skipped": skipped, "failed": failed, "hidden": len(hidden)}
+    return {"fixed": fixed, "skipped": skipped, "failed": failed, "reset": counts["reset"], "hidden": len(hidden)}

@@ -138,5 +138,14 @@ class Store:
     def mark_applied(self, photo_id: str, rot: int, note: str):
         self.execute("UPDATE photos SET applied_rot = ?, apply_note = ? WHERE id = ?", (rot, note, photo_id))
 
+    def reset_for_review(self, photo_id: str, note: str):
+        """Forgets the suggestion and choices for a photo (its preview has just been
+        remade) so the AI looks at it again on the next scan."""
+        self.execute(
+            "UPDATE photos SET thumb = 1, ai_rot = NULL, ai_rot_conf = NULL, user_rot = NULL, "
+            "applied_rot = 0, apply_note = ? WHERE id = ?",
+            (note, photo_id),
+        )
+
     def mark_failed(self, photo_id: str, note: str):
         self.execute("UPDATE photos SET apply_note = ? WHERE id = ?", (note, photo_id))

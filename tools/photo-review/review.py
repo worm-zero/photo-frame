@@ -87,7 +87,7 @@ def do_scan(progress):
 
 
 def do_apply(progress, year=None):
-    result = fixer.apply_all(od, store, BACKUPS, progress, year=year)
+    result = fixer.apply_all(od, store, BACKUPS, progress, lambda pid: scanner.thumb_path(THUMBS, pid), year=year)
     store.set_meta("last_apply", time.strftime("%d %b %Y %H:%M"))
     return result
 
