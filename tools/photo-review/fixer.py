@@ -9,6 +9,7 @@ of every original is also kept in the tool's backups folder.
 import io
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import piexif
 
@@ -78,34 +79,41 @@ def retag_jpeg(data: bytes, extra_cw: int):
     return bytes(result), current, new
 
 
-def apply_all(od: OneDrive, store, backup_dir: str, progress) -> dict:
-    """Writes every pending rotation, then the hidden list. Returns a summary."""
+def _fix_one(od: OneDrive, store, backup_dir: str, p: dict) -> str:
+    """Turns one photo. Returns "fixed", "skipped" or "failed"."""
+    extra = (p["rot"] - p["applied_rot"]) % 360
+    name = p["name"]
+    if not name.lower().endswith((".jpg", ".jpeg")):
+        store.mark_failed(p["id"], "Skipped: only JPEG photos can be turned this way")
+        return "skipped"
+    try:
+        original = od.download(f"/me/drive/items/{q(p['id'])}/content")
+        safe = "".join(c if c.isalnum() else "_" for c in p["id"])
+        with open(os.path.join(backup_dir, f"{safe}__{name}"), "wb") as f:
+            f.write(original)
+        updated, old_tag, new_tag = retag_jpeg(original, extra)
+        od.replace_content(p["id"], updated)
+        store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag {old_tag} → {new_tag})")
+        return "fixed"
+    except Unsupported as e:
+        store.mark_failed(p["id"], f"Skipped: {e}")
+        return "skipped"
+    except Exception as e:  # noqa: BLE001 - keep going; it can be retried
+        store.mark_failed(p["id"], f"Failed: {e}")
+        return "failed"
+
+
+def apply_all(od: OneDrive, store, backup_dir: str, progress, workers: int = 4) -> dict:
+    """Writes every pending rotation (a few at once), then the hidden list. Returns a summary."""
     pending = store.pending_rotations()
     total = len(pending)
-    fixed, skipped, failed = 0, 0, 0
-    for i, p in enumerate(pending, 1):
-        extra = (p["rot"] - p["applied_rot"]) % 360
-        name = p["name"]
-        progress(f"Fixing rotations… {i:,} of {total:,}: {name}")
-        if not name.lower().endswith((".jpg", ".jpeg")):
-            store.mark_failed(p["id"], "Skipped: only JPEG photos can be turned this way")
-            skipped += 1
-            continue
-        try:
-            original = od.download(f"/me/drive/items/{q(p['id'])}/content")
-            safe = "".join(c if c.isalnum() else "_" for c in p["id"])
-            with open(os.path.join(backup_dir, f"{safe}__{name}"), "wb") as f:
-                f.write(original)
-            updated, old_tag, new_tag = retag_jpeg(original, extra)
-            od.replace_content(p["id"], updated)
-            store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag {old_tag} → {new_tag})")
-            fixed += 1
-        except Unsupported as e:
-            store.mark_failed(p["id"], f"Skipped: {e}")
-            skipped += 1
-        except Exception as e:  # noqa: BLE001 - keep going; it can be retried
-            store.mark_failed(p["id"], f"Failed: {e}")
-            failed += 1
+    counts = {"fixed": 0, "skipped": 0, "failed": 0}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [pool.submit(_fix_one, od, store, backup_dir, p) for p in pending]
+        for i, fut in enumerate(as_completed(futures), 1):
+            counts[fut.result()] += 1
+            progress(f"Fixing rotations… {i:,} of {total:,} done")
+    fixed, skipped, failed = counts["fixed"], counts["skipped"], counts["failed"]
 
     hidden = store.hidden_ids()
     progress(f"Saving the frame's hidden list ({len(hidden):,} photos)…")
