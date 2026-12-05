@@ -50,8 +50,15 @@ def retag_jpeg(data: bytes, extra_cw: int):
     except Exception:  # noqa: BLE001 - no or unreadable EXIF: start a fresh block
         exif = {"0th": {}, "Exif": {}, "GPS": {}, "1st": {}, "thumbnail": None}
     current = exif["0th"].get(piexif.ImageIFD.Orientation, 1)
-    if current not in TAG_TO_DEG:
+    if isinstance(current, (tuple, list)):
+        current = current[0] if current else 1
+    if current in (2, 4, 5, 7):
         raise Unsupported(f"mirrored orientation tag ({current})")
+    original = current
+    if current not in TAG_TO_DEG:
+        # A corrupt value (some cameras write numbers like 56624). Viewers, OneDrive's
+        # previews and the AI all treat it as "no rotation", so start from upright.
+        current = 1
     new = DEG_TO_TAG[(TAG_TO_DEG[current] + extra_cw) % 360]
     exif["0th"][piexif.ImageIFD.Orientation] = new
     try:
@@ -76,7 +83,7 @@ def retag_jpeg(data: bytes, extra_cw: int):
         )
         if len(fixed) == len(block):
             result[start:end] = fixed
-    return bytes(result), current, new
+    return bytes(result), original, new
 
 
 def _fix_one(od: OneDrive, store, backup_dir: str, p: dict) -> str:
