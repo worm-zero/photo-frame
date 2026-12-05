@@ -192,7 +192,13 @@ def api_years():
 
 @app.get("/api/photos")
 def api_photos():
-    return jsonify(store.photos_for_year(request.args.get("year", "")))
+    rows = store.photos_for_year(request.args.get("year", ""))
+    for r in rows:
+        # A version number for the preview, so a remade preview gets a new address and the
+        # browser can't show an old copy.
+        path = scanner.thumb_path(THUMBS, r["id"])
+        r["tv"] = int(os.path.getmtime(path)) if os.path.exists(path) else 0
+    return jsonify(rows)
 
 
 @app.post("/api/decide")

@@ -208,7 +208,7 @@ function tile(p) {
   t.className = "tile"; t.dataset.id = p.id;
   const img = document.createElement("img");
   img.loading = "lazy"; img.decoding = "async";
-  img.src = p.thumb === 1 ? "/thumb/" + encodeURIComponent(p.id) : "";
+  img.src = p.thumb === 1 ? "/thumb/" + encodeURIComponent(p.id) + "?v=" + (p.tv || 0) : "";
   img.alt = p.name;
   t.appendChild(img);
   const acts = document.createElement("div"); acts.className = "acts";
