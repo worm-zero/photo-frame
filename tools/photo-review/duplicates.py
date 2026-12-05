@@ -76,11 +76,13 @@ def file_key(item: dict):
     return ("name+size", item.get("name", "").lower(), item.get("size"))
 
 
-def list_drive(od: OneDrive):
+def list_drive(od: OneDrive, everywhere: bool = False):
+    """Lists Pictures (or, with everywhere, the whole OneDrive): folders and files."""
     root = od.get_json("/me/drive/root?$select=id")
-    pics = od.get_json("/me/drive/special/photos?$select=id")
-    folders, files = {}, []
-    url = "/me/drive/root/delta?$select=id,name,file,folder,deleted,parentReference,size,photo"
+    pics = od.get_json("/me/drive/special/photos?$select=id,name")
+    folders, files = {pics["id"]: (pics.get("name", "Pictures"), root["id"])}, []
+    start = "/me/drive/root" if everywhere else f"/me/drive/items/{q(pics['id'])}"
+    url = start + "/delta?$select=id,name,file,folder,deleted,parentReference,size,photo"
     seen = 0
     while url:
         page = od.get_json(url)
@@ -93,7 +95,7 @@ def list_drive(od: OneDrive):
                 folders[it["id"]] = (it.get("name", ""), parent if it["id"] != root["id"] else None)
             elif "file" in it:
                 files.append(it)
-        say(f"Listing your OneDrive… {seen:,} items so far")
+        say(f"Listing {'your OneDrive' if everywhere else 'Pictures'}… {seen:,} items so far")
         url = page.get("@odata.nextLink")
     print()
     return root["id"], pics["id"], folders, files
@@ -398,7 +400,7 @@ def main():
             config.update(json.load(f))
     od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
     try:
-        root_id, pics_id, folders, items = list_drive(od)
+        root_id, pics_id, folders, items = list_drive(od, args.everywhere)
     except NotSignedIn:
         print("Not signed in. Start the review tool with run.bat, sign in, then run this again.")
         sys.exit(1)
