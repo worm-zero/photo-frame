@@ -44,7 +44,11 @@ under the results and confirm. A progress bar shows how far a job has got.
    mirror, a temp folder) into your filed folders, so that folder can then be deleted.
 3. **Sort phone photos into year folders.** E.g. Camera Roll → *Andy's Photos/2016/Phone*. Choose
    whose year folders to use (Andy's or Helen's).
-4. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
+4. **Organise someone's photos by year.** For a library of event and phone folders (Helen's): named
+   folders move whole into their year (*2007/Thailand August 2007*), date-named folders (*202205_a*)
+   and loose photos go into *2022/Phone* and so on. Only once the upload has completely finished,
+   and never upload into that library with rclone again afterwards: it would put the old layout back.
+5. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
 
 After moving or deleting, press **Update the photo list** so the gallery catches up.
 The same tools can also be run from the command line (`duplicates.py`, `rehome.py`,

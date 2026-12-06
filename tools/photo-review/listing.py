@@ -15,8 +15,9 @@ import requests
 
 from onedrive import OneDrive, q
 
-FIELDS = "id,name,cTag,file,folder,image,photo,video,package,remoteItem,deleted,parentReference,size,fileSystemInfo"
-VERSION = 3
+FIELDS = ("id,name,cTag,file,folder,image,photo,video,package,remoteItem,deleted,parentReference,size,"
+          "fileSystemInfo,createdDateTime")
+VERSION = 4
 FULL_EVERY = 7 * 24 * 3600  # read everything afresh at least weekly, whatever happens
 _lock = threading.Lock()
 

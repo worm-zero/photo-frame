@@ -11,8 +11,9 @@
     The year comes from the date taken, a date in the file name, the folder's date code,
     or the file's own date. Folders emptied this way are moved to the recycle bin.
 
-Year folders already there are left alone, so it can be run again after new uploads.
-Moving doesn't change a file. Run it from the Tidy up page (step 4).
+It's for a library that isn't organised by year yet, and only once its upload has finished;
+new phone photos later go into its year folders with the sort step. Moving doesn't change
+a file. Run it from the Tidy up page.
 """
 
 import csv
@@ -20,12 +21,12 @@ import html
 import os
 import re
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, datetime, timezone
 
-from duplicates import Refusal, gb, is_junk, parallel
+from duplicates import CLEAN, CONNECTION_ERRORS, PERSON_RE, Refusal, is_junk, parallel
 from onedrive import q
 from rehome import FolderMaker, _why, move_files
-from sort_by_year import NAME_DATE
+from sort_by_year import DEFAULT_SOURCES, NAME_DATE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
@@ -41,37 +42,47 @@ YEAR_IN_NAME = re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
 EIGHT_DIGITS = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 MONTH_YY = re.compile(r"(?<![a-z])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*'?(\d{2})$", re.I)
 ONE_YEAR_SHARE = 0.75  # a folder without a year in its name goes by its photos' year if this many agree
+MIN_DATED = 5          # ...and at least this many are dated (or all of them, in a smaller folder)
+SETTLE = 60 * 60       # refuse if anything in the library arrived in the last hour (still uploading?)
 
 
-def _plausible(y: int) -> bool:
-    return 1950 <= y <= date.today().year
+def _plausible(y: int, earliest: int = 1950) -> bool:
+    return earliest <= y <= date.today().year
+
+
+def _photo_year_ok(y: str) -> bool:
+    # Cameras with an unset clock say 1980: a date taken before 1981 isn't trusted.
+    return y.isdigit() and _plausible(int(y), 1981)
 
 
 def year_from_name(name: str):
-    """The year in a folder's name, if it has one: "Thailand August 2007", "The Shard
-    02102016", "Planes Trains Ped and a Boat Sept17"."""
-    m = YEAR_IN_NAME.search(name)
-    if m and _plausible(int(m.group(1))):
-        return m.group(1)
+    """(year, strong) from a folder's name, or (None, False). A four-digit year standing on
+    its own ("Thailand August 2007") is strong; one read from a date ("The Shard 02102016")
+    or a short year ("Sept17") is weak and is checked against the photos."""
+    years = {y for y in YEAR_IN_NAME.findall(name) if _plausible(int(y))}
+    if len(years) == 1:
+        return years.pop(), True
+    if len(years) > 1:
+        return None, False  # "Trip 2015 to 2016": let the photos decide
     for d in EIGHT_DIGITS.findall(name):
         first, last = int(d[:4]), int(d[4:])
         if _plausible(first) and 1 <= int(d[4:6]) <= 12:
-            return d[:4]   # 20161002
+            return d[:4], False   # 20161002
         if _plausible(last) and 1 <= int(d[2:4]) <= 12:
-            return d[4:]   # 02102016
+            return d[4:], False   # 02102016
     m = MONTH_YY.search(name.strip())
     if m and _plausible(2000 + int(m.group(2))):
-        return str(2000 + int(m.group(2)))
-    return None
+        return str(2000 + int(m.group(2))), False
+    return None, False
 
 
 def taken_year(item: dict):
     """The year a photo was taken, from its details or a date in its file name; None if neither."""
     taken = ((item.get("photo") or {}).get("takenDateTime") or "")[:4]
-    if taken.isdigit() and _plausible(int(taken)):
+    if _photo_year_ok(taken):
         return taken
     m = NAME_DATE.search(item.get("name", ""))
-    return m.group(1) if m else None
+    return m.group(1) if m and _photo_year_ok(m.group(1)) else None
 
 
 def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE):
@@ -98,12 +109,33 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
     lib_id = next((f for f in folders if path_of(f).lower() == lib.lower()), None)
     if lib_id is None:
         raise Refusal(f'Couldn\'t find the folder "{lib}". Check the spelling, or pick one from the list.')
-    if lib_id == pics_id or folders[lib_id][1] != pics_id:
-        raise Refusal("Choose a person's photos folder directly inside Pictures, such as Pictures/Helen's Photos.")
     lib = path_of(lib_id)
+    if (lib_id == pics_id or folders[lib_id][1] != pics_id or not PERSON_RE.search(folders[lib_id][0])
+            or folders[lib_id][0].lower() in CLEAN):
+        raise Refusal("Choose a person's photos folder directly inside Pictures, named like \"Helen's Photos\".")
+    sort_sources = {f"{pics_path}/{s.split('/', 1)[1]}".lower() for s in DEFAULT_SOURCES}
+    if any(path_of(f).lower() in sort_sources for f in folders if lib_id in chain_of(f)):
+        raise Refusal(f"{lib} is where the phone photos are sorted to, so it's already organised by year.")
+    top = {f: folders[f][0] for f in folders if folders[f][1] == lib_id}
+    year_folders = sum(1 for name in top.values() if YEAR_FOLDER.fullmatch(name))
+    if year_folders >= 5 and year_folders >= len(top) - year_folders:
+        raise Refusal(f"{lib} already looks organised by year ({year_folders} year folders), so this step isn't "
+                      "needed. To file new phone photos into its year folders, use step 3.")
+    # Still uploading? Wait until nothing has arrived for a while.
+    newest = max((it.get("createdDateTime") or "" for it in items
+                  if lib_id in chain_of((it.get("parentReference") or {}).get("id"))), default="")
+    if newest:
+        try:
+            age = (datetime.now(timezone.utc) - datetime.fromisoformat(newest.replace("Z", "+00:00"))).total_seconds()
+        except ValueError:
+            age = SETTLE
+        if age < SETTLE:
+            mins = int(age // 60)
+            ago = "under a minute" if mins < 1 else f"{mins} minute{'s' if mins != 1 else ''}"
+            raise Refusal(f"Photos were still arriving in {lib} {ago} ago. Wait until the "
+                          "upload has completely finished (and an hour has passed), then plan again.")
     phone = (phone or "").strip().strip("/")
 
-    top = {f: folders[f][0] for f in folders if folders[f][1] == lib_id}
     below = defaultdict(list)  # top-level folder -> every file anywhere inside it
     loose, existing = [], defaultdict(set)
     for it in items:
@@ -132,7 +164,7 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
             year, how = fallback_year, "the folder's date code"
         if not year:
             modified = ((it.get("fileSystemInfo") or {}).get("lastModifiedDateTime") or "")[:4]
-            if modified.isdigit() and _plausible(int(modified)):
+            if _photo_year_ok(modified):
                 year, how = modified, "file date (less reliable)"
         return (year, how) if year else ("Undated", "no date found")
 
@@ -159,18 +191,31 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
                                    "why": how, "size": it.get("size") or 0, "year": year})
             emptied.append(fid)
             continue
-        year, how = year_from_name(name), "year in the folder's name"
-        if not year:
-            years = Counter(y for y in (taken_year(it) for it in files) if y)
-            dated = sum(years.values())
-            if years and years.most_common(1)[0][1] >= ONE_YEAR_SHARE * dated:
-                year = years.most_common(1)[0][0]
-                how = f"the photos' dates ({years[year]:,} of {dated:,} from {year})"
+        named, strong = year_from_name(name)
+        years = Counter(y for y in (taken_year(it) for it in files) if y)
+        dated = sum(years.values())
+        top_year, top_n = years.most_common(1)[0] if years else (None, 0)
+        # The photos agree on one year: most of all the files (not just the dated ones), and
+        # enough of them dated to go by.
+        photos_say = top_year if (top_n >= ONE_YEAR_SHARE * len(files) and dated >= min(MIN_DATED, len(files))) else None
+        if named and strong:
+            year, how = named, "year in the folder's name"
+            if top_year and top_year != named and top_n >= ONE_YEAR_SHARE * dated:
+                how += f" (most of its photos are from {top_year})"
+        elif named and (photos_say == named or not dated):
+            year, how = named, "date in the folder's name" + (", matching its photos" if dated else "")
+        elif photos_say and not named:
+            year, how = photos_say, f"the photos' dates ({top_n:,} of {len(files):,} from {photos_say})"
+        else:
+            if named:
+                why = f"its name suggests {named} but its photos say {top_year or 'otherwise'}"
+            elif years:
+                why = (f"no year in its name, and photos from {min(years)} to {max(years)}" if len(years) > 1 else
+                       f"no year in its name, and only {dated:,} of {len(files):,} photos have a date")
             else:
-                span = f"photos from {min(years)} to {max(years)}" if years else "no dates on its photos"
-                left.append({"id": fid, "path": path_of(fid), "files": len(files),
-                             "why": f"no year in its name, and {span}"})
-                continue
+                why = "no year in its name, and no dates on its photos" if files else "it's empty"
+            left.append({"id": fid, "path": path_of(fid), "files": len(files), "why": why})
+            continue
         folder_moves.append({"kind": "folder", "id": fid, "name": name, "from": lib, "to": f"{lib}/{year}", "year": year,
                              "why": how, "files": len(files), "size": sum(it.get("size") or 0 for it in files)})
 
@@ -291,11 +336,14 @@ def carry_out(od, root_id, folders, p, progress):
 
     recycled = 0
     if not stopped and p["emptied"]:
-        # Only folders that really are empty now (bar Thumbs.db and the like); deepest first.
-        report("Recycling the emptied phone folders…")
-        for fid in p["emptied"]:
+        # Only folders that really are empty now (bar Thumbs.db and the like).
+        for i, fid in enumerate(p["emptied"], 1):
+            report(f"Recycling the emptied date-named folders… {i:,} of {len(p['emptied']):,}", i, len(p["emptied"]))
             try:
                 recycled += _recycle_if_empty(od, fid)
+            except CONNECTION_ERRORS:
+                stopped = True
+                break
             except Exception:  # noqa: BLE001 - an empty folder left behind is harmless
                 pass
 

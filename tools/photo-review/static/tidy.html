@@ -163,10 +163,13 @@
     <p class="what">For a library of event and phone folders (like Helen's). A named folder such as
       <i>Thailand August 2007</i> moves whole into its year: <i>2007/Thailand August 2007</i>. Folders named only
       with a date (<i>202205_a</i>) and loose photos go photo by photo into <i>2022/Phone</i> and so on, using the
-      date each was taken. Year folders already there are left alone.</p>
+      date each was taken.</p>
+    <p class="what"><b>Only once the upload has completely finished.</b> Afterwards, never upload into this
+      folder with rclone again: it would bring the old folders back alongside the new year folders.</p>
     <div class="field">
       <label for="orgLib">Whose photos</label>
-      <input type="text" id="orgLib" list="baseList" value="Pictures/Helen's Photos">
+      <input type="text" id="orgLib" value="Pictures/Helen's Photos">
+      <div class="hint">A person's folder that isn't organised by year yet. Your own library is refused.</div>
     </div>
     <div class="field">
       <label for="orgPhone">Phone photos go in</label>
@@ -382,7 +385,7 @@ function showResult(res) {
       `and <b>${n(s.moves)}</b> phone and loose photo${s.moves === 1 ? "" : "s"} into ${where}.</p>`;
     if (!s.folders && !s.moves) { box("orgResult", h + `<p class="good">Nothing to organise.</p>` + leftHtml(s)); return; }
     h += `<p>${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
-      `<p class="muted">The counts are folders plus photos per year. For example: ${s.examples.map(esc).join("; ")}.` +
+      `<p class="muted">Per year: named folders plus phone and loose photos. For example: ${s.examples.map(esc).join("; ")}.` +
       (s.undated ? ` ${n(s.undated)} photos have no date at all and would go to an "Undated" folder.` : "") +
       (s.emptied ? ` The ${n(s.emptied)} date-named folders emptied this way go to the recycle bin afterwards.` : "") + `</p>` +
       leftHtml(s) +
@@ -392,7 +395,8 @@ function showResult(res) {
     $("orgGo").onclick = async () => {
       const ok = await confirmBox(`Organise ${esc(s.library)} by year?`,
         `<p>${n(s.folders)} folders and ${n(s.moves)} photos will move into year folders as shown in the report. ` +
-        `No photo is changed, and nothing is deleted except the emptied date-named folders, which go to the recycle bin.</p>`, "Yes, organise", false);
+        `No photo is changed, and nothing is deleted except the emptied date-named folders, which go to the recycle bin.</p>` +
+        `<p class="muted">Afterwards, don't upload into this folder with rclone again.</p>`, "Yes, organise", false);
       if (ok) start("/api/tool/organise/move", {});
     };
   }

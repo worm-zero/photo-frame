@@ -97,8 +97,12 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
             base = f"{path_of(pics_id)}/{base}"
         if base.lower() not in all_paths:
             raise Refusal(f'Couldn\'t find the folder "{base}". Check the spelling, or pick one from the list.')
+    elif len(year_parents) > 1:
+        # Andy's and Helen's photos both have year folders: don't guess whose to use.
+        raise Refusal("Choose whose year folders the photos should go into (for example Andy's Photos or "
+                      "Helen's Photos) in the \"Into the year folders of\" box.")
     else:
-        base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
+        base = path_of(next(iter(year_parents))) if year_parents else path_of(pics_id)
     subfolder = (subfolder or "").strip("/")
 
     # Never file one person's photos into another's library.
