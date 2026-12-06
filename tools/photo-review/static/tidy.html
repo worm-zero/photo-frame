@@ -306,7 +306,7 @@ function showResult(res) {
   }
   if (res.tool === "duplicates" && res.stage === "deleted") {
     box("dupResult", `<p class="big ${s.failed ? "bad" : "good"}">${n(s.done)} moved to the recycle bin${s.failed ? `, ${n(s.failed)} failed` : ""}.</p>` +
-      (s.stopped ? `<p class="bad">The connection to OneDrive dropped part-way. Nothing is half-done: check again and carry on.</p>` : "") +
+      (s.stopped ? `<p class="bad">The connection to OneDrive dropped part-way. Each item was either done completely or not at all: check again and carry on.</p>` : "") +
       (s.skipped ? `<p class="muted">${n(s.skipped)} item${s.skipped === 1 ? " was" : "s were"} left alone because something changed in OneDrive since the check.</p>` : "") +
       (s.hides_moved ? `<p>${n(s.hides_moved)} of them had been hidden from the frame, so the copy kept is now hidden instead. Press <b>Apply</b> on the <a href="/">Turn &amp; hide</a> page to update the frame.</p>` : "") +
       `<p class="muted">A list of everything removed is in ${esc(s.log)}.</p>` + updateHint);
@@ -325,7 +325,7 @@ function showResult(res) {
   if ((res.tool === "rehome" || res.tool === "sort") && res.stage === "moved") {
     const id = res.tool === "rehome" ? "rehResult" : "srtResult";
     box(id, `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} moved${s.failed ? `, ${n(s.failed)} failed (run it again to retry)` : ""}.</p>` +
-      (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Nothing is half-done: plan again and carry on.</p>` : "") +
+      (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either moved completely or not at all: plan again and carry on.</p>` : "") +
       (s.skipped ? `<p class="muted">${n(s.skipped)} left alone because something changed in OneDrive since the plan.</p>` : "") +
       `<p class="muted">A log of every move is in ${esc(s.log)}.</p>` +
       (res.tool === "rehome" ? `<p>Next: run step 1 again; the emptied folder should show as safe to delete.</p>` : "") + updateHint);
@@ -351,26 +351,31 @@ function showResult(res) {
     if (s.pending) h += `<p>${n(s.pending)} still waiting to be turned: ${Object.entries(s.pending_by_year).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")} — apply those years on the <a href="/">Turn &amp; hide</a> page.</p>`;
     if (s.notes.length) h += `<p class="muted">${s.notes.map(([note, c]) => `${n(c)} × ${esc(note)}`).join("<br>")}</p>`;
     const d = s.damaged || {};
-    if (d.wiped || d.stripped) {
-      h += `<p class="bad">${n((d.wiped || 0) + (d.stripped || 0))} turned photo${(d.wiped || 0) + (d.stripped || 0) === 1 ? "" : "s"} lost some of their details when turned by an earlier version of this tool` +
-        ` (${n(d.wiped)} lost everything such as the date taken and location; ${n(d.stripped)} lost camera notes). The originals are saved, so this can be put right.</p>` +
-        (s.damaged_examples.length ? `<p class="muted">For example: ${s.damaged_examples.slice(0, 5).map(esc).join("; ")}</p>` : "");
+    const bad = (d.wiped || 0) + (d.stripped || 0);
+    if (bad) {
+      h += `<p class="bad">${n(bad)} photo${bad === 1 ? "" : "s"} lost some details when turned by an earlier version of this tool ` +
+        `(${n(d.wiped)} lost the date taken or location; ${n(d.stripped)} lost other details such as camera settings). ` +
+        `OneDrive kept the originals, so this can be put right.</p>` +
+        (s.damaged_examples.length ? `<p class="muted">For example: ${s.damaged_examples.slice(0, 5).map(esc).join("; ")}</p>` : "") +
+        `<div class="actions"><button class="primary" id="repGo">Repair ${n(bad)} photo${bad === 1 ? "" : "s"}…</button></div>`;
+    } else if (d.checked) {
+      h += `<p class="good">All ${n(d.checked)} changed photos still have all their details.</p>`;
     }
-    if (d.moved) h += `<p class="muted">${n(d.moved)} more had their camera's own notes moved, which some programs can't read afterwards. The date, camera and location are fine. You can include them in the repair if you like.</p>`;
-    if (d.wiped || d.stripped || d.moved) h += `<div class="actions">` + (d.moved ? `<label><input type="checkbox" id="repMoved"> Include the ${n(d.moved)} with moved camera notes</label>` : "") +
-      `<button class="primary" id="repGo">Repair…</button></div>`;
+    if (d.unchecked) h += `<p class="muted">${n(d.unchecked)} couldn't be compared this time; run the check again later.</p>`;
     box("verResult", h);
     if ($("repGo")) $("repGo").onclick = async () => {
-      const inc = $("repMoved") ? $("repMoved").checked : false;
-      const count = (d.wiped || 0) + (d.stripped || 0) + (inc ? d.moved || 0 : 0);
-      const ok = await confirmBox(`Repair ${n(count)} photos?`, `<p>Each photo's original is put back from the saved copy on this computer and turned again the safe way, so all its details return. The picture itself isn't changed.</p>`, "Yes, repair them", false);
-      if (ok) start("/api/tool/repair", { include_moved: inc });
+      const ok = await confirmBox(`Repair ${n(bad)} photos?`,
+        `<p>Each photo's original is taken from OneDrive's version history and turned again the safe way, so its details come back and it shows the way you chose.</p>` +
+        `<p class="muted">Any photo that has been edited since is left alone.</p>`, "Yes, repair them", false);
+      if (ok) start("/api/tool/repair", {});
     };
   }
   if (res.tool === "repair") {
-    box("verResult", `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} photo${s.done === 1 ? "" : "s"} repaired${s.failed ? `, ${n(s.failed)} failed (try again)` : ""}.</p>` +
-      (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Run the check again and carry on.</p>` : "") +
-      (s.left_unturned ? `<p class="muted">${n(s.left_unturned)} had their original put back but couldn't be turned safely; turn those in another app.</p>` : "") +
+    box("verResult", `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} photo${s.done === 1 ? "" : "s"} repaired.</p>` +
+      (s.changed ? `<p class="muted">${n(s.changed)} had been edited since, so they were left alone.</p>` : "") +
+      (s.cant_turn ? `<p class="muted">${n(s.cant_turn)} couldn't be turned safely and were left as they are.</p>` : "") +
+      (s.failed ? `<p class="bad">${n(s.failed)} couldn't be repaired this time; run the check again and repair again.</p>` : "") +
+      (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either repaired completely or not touched. Run the check again to carry on.</p>` : "") +
       `<p class="muted">Run the check again to confirm.</p>`);
   }
 }

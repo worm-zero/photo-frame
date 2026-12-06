@@ -13,14 +13,14 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import piexif
 
-from fixer import find_damaged
+from fixer import _orientation_slot, find_damaged
 from onedrive import OneDrive, q
 from store import Store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 DEFAULT_CLIENT_ID = "e1b14af3-3bf7-4d63-a9e3-80ac0bdf6361"
-NOTE = re.compile(r"tag (\d+) → (\d+)")
+NOTE = re.compile(r"tag (?:(\d+) )?→ (\d+)")
 
 
 def read_tag(od: OneDrive, item_id: str):
@@ -30,9 +30,12 @@ def read_tag(od: OneDrive, item_id: str):
     if r.status_code == 404:
         return "gone"
     r.raise_for_status()
-    exif = exif_block(r.content)
-    if exif is None:
+    has_exif, slot = _orientation_slot(r.content)
+    if slot:
+        return slot[2]
+    if not has_exif:
         return 1  # no EXIF at all: shows upright
+    exif = exif_block(r.content)
     try:
         return piexif.load(exif)["0th"].get(piexif.ImageIFD.Orientation, 1)
     except Exception:  # noqa: BLE001
@@ -59,7 +62,9 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
     """Reads back the rotation tag of every turned photo and summarises what's left.
     progress(message, done, total) is called as it goes."""
     report = progress or (lambda msg, done=None, total=None: print(f"\r  {msg}", end="", flush=True))
-    turned = store.query("SELECT id, name, folder, year, apply_note FROM photos WHERE apply_note LIKE 'Turned%'")
+    turned = [r for r in store.query("SELECT id, name, folder, year, apply_note FROM photos "
+                                     "WHERE apply_note LIKE 'Turned%' OR apply_note LIKE 'Repaired: details%'")
+              if NOTE.search(r["apply_note"] or "")]
     ok, wrong = 0, []
     with ThreadPoolExecutor(max_workers=6) as pool:
         futs = {pool.submit(read_tag, od, p["id"]): p for p in turned}
@@ -83,15 +88,17 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
     not_jpeg = store.query(
         "SELECT COUNT(*) AS n FROM photos WHERE user_rot IS NOT NULL AND user_rot != applied_rot "
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
-    damaged = {"wiped": [], "stripped": [], "moved": []}
-    if backup_dir and os.path.isdir(backup_dir):
-        report("Checking the saved originals…")
-        damaged = find_damaged(store, backup_dir)
-    return {"damaged": {k: len(v) for k, v in damaged.items()},
+    damaged = {"wiped": [], "stripped": [], "unchecked": 0, "checked": 0}
+    if backup_dir is not None:
+        damaged = find_damaged(od, store, backup_dir, report)
+    return {"damaged": {"wiped": len(damaged["wiped"]), "stripped": len(damaged["stripped"]),
+                        "unchecked": damaged["unchecked"], "checked": damaged["checked"]},
+            "damaged_items": damaged["wiped"] + damaged["stripped"],
             "damaged_examples": [d["path"] for d in (damaged["wiped"] + damaged["stripped"])[:10]],
             "checked": len(turned), "ok": ok, "wrong": wrong, "pending": len(pending),
             "pending_by_year": dict(sorted(by_year.items())), "notes": [[r["apply_note"], r["n"]] for r in skipped],
-            "not_jpeg": not_jpeg, "all_good": not wrong and not pending}
+            "not_jpeg": not_jpeg,
+            "all_good": not wrong and not pending and not (damaged["wiped"] or damaged["stripped"])}
 
 
 def main():
@@ -118,8 +125,8 @@ def main():
         print(f"Photos you turned that can't be fixed this way (not JPEG): {r['not_jpeg']:,}")
     dmg = r["damaged"]
     if dmg["wiped"] or dmg["stripped"]:
-        print(f"Photos whose details were damaged when turned: {dmg['wiped']:,} lost all details, "
-              f"{dmg['stripped']:,} lost camera notes. Use 'Repair' on the Tidy up page.")
+        print(f"Photos whose details were damaged when turned: {dmg['wiped']:,} lost the date taken or location, "
+              f"{dmg['stripped']:,} lost other details. Use 'Repair' on the Tidy up page.")
     if r["all_good"]:
         print("\nAll good: every photo flagged for turning has been turned in OneDrive.")
 

@@ -102,9 +102,9 @@ def run_job(name, fn):
             job["error"] = "Not signed in to OneDrive. Sign in and try again."
         except duplicates.Refusal as e:  # a plain-English refusal from one of the tools
             job["error"] = str(e)
-        except requests.RequestException:
-            job["error"] = ("Couldn't reach OneDrive for several minutes, so this stopped. Nothing is half-done: "
-                            "check your internet connection and run it again.")
+        except duplicates.CONNECTION_ERRORS:
+            job["error"] = ("Couldn't reach OneDrive for several minutes, so this stopped. Each item was either "
+                            "done completely or not at all. Check your internet connection and run it again.")
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             job["error"] = f"Something went wrong ({type(e).__name__}: {e}). Nothing more was changed."
@@ -380,7 +380,8 @@ def api_tool_duplicates_delete():
         r["skipped"] = skipped
         # A photo you'd hidden from the frame stays hidden: pass that on to the copy kept.
         moved_hides = 0
-        for c in go_files:
+        gone = set(r.pop("deleted_ids", []))
+        for c in [c for c in go_files if c["id"] in gone]:
             row = store.query("SELECT user_hide FROM photos WHERE id = ?", (c["id"],))
             if row and row[0]["user_hide"] == 1 and c.get("kept_id"):
                 store.decide(c["kept_id"], hide=True)
@@ -486,20 +487,21 @@ def api_tool_sort_move():
 @app.post("/api/tool/verify")
 def api_tool_verify():
     def work(progress):
-        return {"tool": "verify", "stage": "checked", "summary": verify.run_verify(od, store, progress, BACKUPS)}
+        summary = verify.run_verify(od, store, progress, BACKUPS)
+        tools_state["repair"] = {"at": time.time(), "items": summary.pop("damaged_items")}
+        return {"tool": "verify", "stage": "checked", "summary": summary}
 
     return jsonify(started=run_job("Checking turned photos", work))
 
 
 @app.post("/api/tool/repair")
 def api_tool_repair():
-    include_moved = bool((request.get_json(silent=True) or {}).get("include_moved"))
+    state = _fresh_plan("repair")
+    if not state:
+        return jsonify(error=STALE), 400
 
     def work(progress):
-        progress("Finding the affected photos…")
-        found = fixer.find_damaged(store, BACKUPS)
-        items = found["wiped"] + found["stripped"] + (found["moved"] if include_moved else [])
-        r = fixer.repair(od, store, BACKUPS, items, progress)
+        r = fixer.repair(od, store, state["items"], progress)
         _changed()
         return {"tool": "repair", "stage": "done", "summary": r}
 

@@ -56,7 +56,10 @@ DEFAULT_CLIENT_ID = "e1b14af3-3bf7-4d63-a9e3-80ac0bdf6361"
 JUNK = {"desktop.ini", "thumbs.db", ".ds_store", "picasa.ini", ".picasa.ini", "zbthumbnail.info"}
 TEMPISH = ("temp", "tmp", "copy", "backup", "dump", "unsorted")
 # Whole words only, so "Temple" or "Contemporary" aren't taken for temporary folders.
-TEMPISH_RE = re.compile(r"(?<![a-z])(" + "|".join(TEMPISH) + r")(?![a-z])")
+TEMPISH_RE = re.compile(r"(?<![a-z])(temps?|tmp|cop(y|ies)|backups?|dumps?|unsorted)(?![a-z])")
+# Only these mean "can't reach OneDrive"; other errors (a file that's gone, a full drive)
+# are a problem with one item, not a reason to stop everything.
+CONNECTION_ERRORS = (requests.ConnectionError, requests.Timeout)
 
 
 class Refusal(ValueError):
@@ -74,17 +77,23 @@ def parallel(items, work, workers=WORKERS):
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {pool.submit(work, it): it for it in items}
         handled, stopped = set(), False
-        for fut in as_completed(futures):
-            handled.add(fut)
-            try:
-                yield futures[fut], fut.result(), None
-            except requests.RequestException:
-                stopped = True
-                for f in futures:
-                    f.cancel()
-                break
-            except Exception as e:  # noqa: BLE001
-                yield futures[fut], None, e
+        try:
+            for fut in as_completed(futures):
+                handled.add(fut)
+                try:
+                    result = fut.result()
+                except CONNECTION_ERRORS:
+                    stopped = True
+                    break
+                except Exception as e:  # noqa: BLE001 - a problem with this item only
+                    yield futures[fut], None, e
+                    continue
+                yield futures[fut], result, None
+        finally:
+            # However this ends (finished, connection lost, or the caller stopped early), start
+            # nothing new. Items already under way finish; nothing queued runs unrecorded.
+            for f in futures:
+                f.cancel()
     if stopped:
         for fut, it in futures.items():  # ones that were already under way when it stopped
             if fut not in handled and fut.done() and not fut.cancelled() and fut.exception() is None:
@@ -491,6 +500,7 @@ def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
     log_path = os.path.join(DATA, f"deleted-{time.strftime('%Y%m%d-%H%M%S')}.csv")
     done = failed = n = 0
     stopped = False
+    deleted_ids = []
 
     def delete(item):
         return od.request("DELETE", f"/me/drive/items/{q(item[1])}").status_code
@@ -510,11 +520,13 @@ def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
                 kind, _, path, kept = item
                 ok = err is None and status in (204, 404)
                 done, failed, n = done + ok, failed + (not ok), n + 1
+                if ok:
+                    deleted_ids.append(item[1])
                 w.writerow([path + ("/" if kind == "folder" else ""), kept,
                             "ok" if ok else f"failed ({err or status})"])
                 log.flush()  # so the log is complete even if the window is closed part-way
                 report(f"Moving to the recycle bin… {n:,} of {len(todo):,}", n, len(todo))
-    return {"done": done, "failed": failed, "stopped": stopped, "log": log_path}
+    return {"done": done, "failed": failed, "stopped": stopped, "log": log_path, "deleted_ids": deleted_ids}
 
 
 def delete_clean(od: OneDrive, clean: list):

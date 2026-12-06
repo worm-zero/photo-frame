@@ -19,6 +19,8 @@ from PIL import Image, ImageOps
 
 from onedrive import OneDrive, q
 
+CONNECTION_ERRORS = (requests.ConnectionError, requests.Timeout)
+
 # EXIF orientation values for plain rotations (degrees clockwise needed to display upright).
 TAG_TO_DEG = {1: 0, 6: 90, 3: 180, 8: 270}
 DEG_TO_TAG = {v: k for k, v in TAG_TO_DEG.items()}
@@ -113,6 +115,52 @@ def _xmp_segments(data: bytes):
         pos = seg_end
 
 
+def _segments(data: bytes):
+    """(marker, start, end) of each header segment of a JPEG, up to the picture data."""
+    pos, n = 2, len(data)
+    while pos + 4 <= n and data[pos] == 0xFF:
+        marker = data[pos + 1]
+        if marker in (0xD9, 0xDA):
+            break
+        end = pos + 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+        yield marker, pos, end
+        pos = end
+
+
+def _put_exif(data: bytes, exif_bytes: bytes) -> bytes:
+    """Replaces the photo's EXIF block with exif_bytes, or adds one if it has none (after a
+    JFIF header if there is one). Every other part of the file is left exactly as it was."""
+    if len(exif_bytes) + 2 > 0xFFFF:
+        raise Unsupported("its photo details are too large to rewrite safely")
+    segment = b"\xff\xe1" + (len(exif_bytes) + 2).to_bytes(2, "big") + exif_bytes
+    insert_at = 2
+    for marker, start, end in _segments(data):
+        if marker == 0xE1 and data[start + 4:start + 10] == b"Exif\x00\x00":
+            return data[:start] + segment + data[end:]
+        if marker == 0xE0 and start == 2:
+            insert_at = end
+    return data[:insert_at] + segment + data[insert_at:]
+
+
+def _details(data: bytes) -> dict:
+    """Every EXIF value a photo has (main, camera and location sections), except rotation."""
+    with Image.open(io.BytesIO(data)) as im:
+        ex = im.getexif()
+        # Leave out rotation, and the pointers between sections (their positions change).
+        skip = {0x0112, 0x8769, 0x8825, 0xA005}
+        out = {("0", k): v for k, v in ex.items() if k not in skip}
+        for ifd in (0x8769, 0x8825):
+            out.update({(hex(ifd), k): v for k, v in ex.get_ifd(ifd).items() if k not in skip})
+    return out
+
+
+def _same_details(before: bytes, after: bytes) -> bool:
+    try:
+        return _details(before) == _details(after)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def retag_jpeg(data: bytes, extra_cw: int, force_tag=None):
     """Turns a JPEG by changing only its rotation tag. Returns (new bytes, old tag, new tag).
     With force_tag, writes that tag instead (used to clear corrupt tags)."""
@@ -157,9 +205,10 @@ def retag_jpeg(data: bytes, extra_cw: int, force_tag=None):
             exif_bytes = piexif.dump(exif)
         except Exception:  # noqa: BLE001
             raise Unsupported("its photo details couldn't be saved back safely, so it was left as it is") from None
-        out = io.BytesIO()
-        piexif.insert(exif_bytes, data, out)
-        result = bytearray(out.getvalue())
+        result = bytearray(_put_exif(data, exif_bytes))
+        # Only accept the rewrite if every detail the photo had is still there, unchanged.
+        if not _same_details(data, bytes(result)):
+            raise Unsupported("its photo details couldn't be kept exactly, so it was left as it is")
 
     # Keep any XMP rotation tag in step. Single digit for single digit, so lengths never change.
     for start, end in list(_xmp_segments(bytes(result))):
@@ -177,17 +226,43 @@ def retag_jpeg(data: bytes, extra_cw: int, force_tag=None):
 
 def keep_file_dates(od: OneDrive, item_id: str, info: dict):
     """Uploading sets a file's "modified" date to now; put the original dates back, as
-    other tools (and you) use them to tell when a photo is from."""
+    other tools (and you) use them to tell when a photo is from. One quick try only: the
+    photo itself is already right, so this mustn't hold anything up."""
     dates = {k: info[k] for k in ("createdDateTime", "lastModifiedDateTime") if info.get(k)}
     if dates:
         try:
-            od.request("PATCH", f"/me/drive/items/{q(item_id)}", json={"fileSystemInfo": dates})
-        except Exception:  # noqa: BLE001 - best effort; the photo itself is already right
+            od.s.patch(f"https://graph.microsoft.com/v1.0/me/drive/items/{q(item_id)}",
+                       json={"fileSystemInfo": dates}, timeout=20,
+                       headers={"Authorization": "Bearer " + od.token()})
+        except Exception:  # noqa: BLE001
             pass
 
 
+def backup_path(backup_dir: str, item_id: str, name: str):
+    """(existing backup for this photo or None, path for a new one)."""
+    safe = "".join(c if c.isalnum() else "_" for c in item_id)
+    existing = sorted((f for f in os.listdir(backup_dir) if f.startswith(safe + "__")),
+                      key=lambda f: os.path.getmtime(os.path.join(backup_dir, f)))
+    return (os.path.join(backup_dir, existing[0]) if existing else None), os.path.join(backup_dir, f"{safe}__{name}")
+
+
+def save_backup(backup_dir: str, item_id: str, name: str, data: bytes):
+    """Keeps the very first original of each photo, whatever it's called later; never a
+    turned copy. Written whole or not at all."""
+    existing, path = backup_path(backup_dir, item_id, name)
+    if existing:
+        return
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+UPLOADING = "Uploading: tag "
+
+
 def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str:
-    """Turns one photo. Returns "fixed", "skipped" or "failed"."""
+    """Turns one photo. Returns "fixed", "skipped", "failed" or "reset"."""
     extra = (p["rot"] - p["applied_rot"]) % 360
     name = p["name"]
     if not name.lower().endswith((".jpg", ".jpeg")):
@@ -196,23 +271,33 @@ def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str
     try:
         info = od.get_json(f"/me/drive/items/{q(p['id'])}?$select=fileSystemInfo").get("fileSystemInfo") or {}
         original = od.download(f"/me/drive/items/{q(p['id'])}/content")
-        safe = "".join(c if c.isalnum() else "_" for c in p["id"])
-        backup = os.path.join(backup_dir, f"{safe}__{name}")
-        if not os.path.exists(backup):  # keep the very first original, never a turned copy
-            with open(backup, "wb") as f:
-                f.write(original)
+        note = p.get("apply_note") or ""
+        if note.startswith(UPLOADING):
+            # The last attempt was cut off after it started uploading. If the upload did go
+            # through, the photo already has the new tag: record that rather than turn it again.
+            _, slot = _orientation_slot(original)
+            if slot and str(slot[2]) == note[len(UPLOADING):].split()[0]:
+                store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag → {slot[2]})")
+                return "fixed"
+        save_backup(backup_dir, p["id"], name, original)
         try:
             updated, old_tag, new_tag = retag_jpeg(original, extra)
         except CorruptTag as e:
             # Put the photo back to its plain, untagged orientation and let the AI look again.
             reset_photo(od, store, p["id"], original, e.value, preview_path(p["id"]), info)
             return "reset"
+        store.mark_failed(p["id"], f"{UPLOADING}{new_tag}")
         od.replace_content(p["id"], updated)
-        keep_file_dates(od, p["id"], info)
         store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag {old_tag} → {new_tag})")
+        keep_file_dates(od, p["id"], info)
         return "fixed"
-    except requests.RequestException as e:
+    except CONNECTION_ERRORS as e:
         raise ConnectionLost(str(e)) from None
+    except requests.HTTPError as e:
+        code = e.response.status_code if e.response is not None else "?"
+        store.mark_failed(p["id"], "Failed: no longer in OneDrive (moved or deleted) - press Check for new photos"
+                          if code == 404 else f"Failed: OneDrive said {code}")
+        return "failed"
     except Unsupported as e:
         store.mark_failed(p["id"], f"Skipped: {e}")
         return "skipped"
@@ -221,85 +306,135 @@ def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str
         return "failed"
 
 
-def backup_damage(original: bytes) -> str:
-    """How an earlier version of this tool (before the in-place edit) would have changed this
-    original: "wiped" (all photo details lost), "stripped" (camera notes and the small
-    preview lost), "moved" (camera notes moved, which can make them unreadable) or ""."""
-    if not original.startswith(b"\xff\xd8"):
-        return ""
-    has_exif, _ = _orientation_slot(original)
-    if not has_exif:
+HEAD = "bytes=0-262143"  # the start of a file, where a photo's details live
+
+
+def _head(od: OneDrive, url: str) -> bytes:
+    r = od.request("GET", url, headers={"Range": HEAD}, allow_redirects=True)
+    r.raise_for_status()
+    return r.content
+
+
+def _picture_data(data: bytes) -> bytes:
+    """The picture itself (everything from the start-of-scan marker), which this tool never changes."""
+    pos, n = 2, len(data)
+    while pos + 4 <= n and data[pos] == 0xFF:
+        if data[pos + 1] == 0xDA:  # the real start of scan (not one inside a stored thumbnail)
+            return data[pos:]
+        pos += 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+    return data
+
+
+def _original_source(od: OneDrive, item_id: str, backup_dir: str):
+    """Where to get this photo as it was before the tool first changed it: the oldest version
+    in OneDrive's version history, or else the first copy saved on this computer."""
+    try:
+        versions = od.get_json(f"/me/drive/items/{q(item_id)}/versions").get("value") or []
+    except requests.HTTPError:
+        versions = []
+    if len(versions) >= 2:
+        oldest = min(versions, key=lambda v: v.get("lastModifiedDateTime") or "")
+        return {"version": oldest["id"], "date": oldest.get("lastModifiedDateTime")}
+    backup, _ = backup_path(backup_dir, item_id, "x")
+    return {"backup": backup} if backup else None
+
+
+def _original_bytes(od: OneDrive, item_id: str, src: dict, head_only=False) -> bytes:
+    if src.get("version"):
+        url = f"/me/drive/items/{q(item_id)}/versions/{q(src['version'])}/content"
+        return _head(od, url) if head_only else od.download(url)
+    with open(src["backup"], "rb") as f:
+        return f.read()
+
+
+def _damage(before: bytes, after: bytes) -> str:
+    """"wiped" if the date taken or location was lost, "stripped" if other details were lost
+    or changed, "" if all is well. Rotation is ignored, as that was meant to change."""
+    try:
+        b = _details(before)
+    except Exception:  # noqa: BLE001 - the original itself can't be read: nothing to compare
         return ""
     try:
-        exif = piexif.load(original)
+        a = _details(after)
     except Exception:  # noqa: BLE001
         return "wiped"
-    try:
-        piexif.dump(exif)
-    except Exception:  # noqa: BLE001
-        exif.pop("thumbnail", None)
-        exif["1st"] = {}
-        exif["Exif"].pop(piexif.ExifIFD.MakerNote, None)
-        try:
-            piexif.dump(exif)
-        except Exception:  # noqa: BLE001
-            return ""  # the old version gave up on these, so they were never changed
-        return "stripped"
-    return "moved" if exif.get("Exif", {}).get(piexif.ExifIFD.MakerNote) else ""
+    lost = {k for k in b if a.get(k) != b[k]}
+    if not lost:
+        return ""
+    if ("0x8769", 0x9003) in lost or any(k[0] == "0x8825" for k in lost):
+        return "wiped"
+    return "stripped"
 
 
-def find_damaged(store, backup_dir: str) -> dict:
-    """Turned photos whose original (in the backups folder) shows they were affected."""
-    by_safe = {"".join(c if c.isalnum() else "_" for c in r["id"]): r
-               for r in store.query("SELECT id, name, folder, year, apply_note FROM photos WHERE apply_note LIKE 'Turned%'")}
-    found = {"wiped": [], "stripped": [], "moved": []}
-    for name in os.listdir(backup_dir):
-        safe, _, _ = name.partition("__")
-        row = by_safe.get(safe)
-        if not row:
-            continue
-        with open(os.path.join(backup_dir, name), "rb") as f:
-            kind = backup_damage(f.read())
-        if kind:
-            found[kind].append({"id": row["id"], "backup": name, "path": f"{row['folder']}/{row['name']}"})
+def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
+    """Compares each photo the tool has changed with its original, and lists those that
+    lost details (an earlier version of the tool could do this)."""
+    from duplicates import parallel  # here to avoid a circular import
+
+    safe = lambda i: "".join(c if c.isalnum() else "_" for c in i)  # noqa: E731
+    backed = {f.partition("__")[0] for f in os.listdir(backup_dir)} if os.path.isdir(backup_dir) else set()
+    rows = [r for r in store.query("SELECT id, name, folder, applied_rot, apply_note FROM photos")
+            if r["applied_rot"] or safe(r["id"]) in backed
+            or (r["apply_note"] or "").startswith(("Turned", "Corrupt", "Repaired", UPLOADING))]
+
+    def check(r):
+        src = _original_source(od, r["id"], backup_dir)
+        if not src:
+            return None
+        before = _original_bytes(od, r["id"], src, head_only=True)
+        after = _head(od, f"/me/drive/items/{q(r['id'])}/content")
+        kind = _damage(before, after)
+        return {"id": r["id"], "path": f"{r['folder']}/{r['name']}", "kind": kind, "source": src} if kind else None
+
+    found = {"wiped": [], "stripped": [], "unchecked": 0}
+    for n, (r, res, err) in enumerate(parallel(rows, check), 1):
+        if r is None:
+            raise requests.ConnectionError("lost the connection while checking")
+        if err is not None:
+            found["unchecked"] += 1
+        elif res:
+            found[res["kind"]].append(res)
+        progress(f"Comparing changed photos with their originals… {n:,} of {len(rows):,}", n, len(rows))
+    found["checked"] = len(rows)
     return found
 
 
-def repair(od: OneDrive, store, backup_dir: str, items: list, progress) -> dict:
-    """Puts each photo's original back (from the backups folder) and turns it again with the
-    safe in-place edit, so its details come back exactly. A few at a time."""
+def repair(od: OneDrive, store, items: list, progress) -> dict:
+    """Puts each photo's original back and turns it again with the safe in-place edit, so its
+    details come back exactly. Only if the picture itself is still the same as the original
+    (so anything edited since is left alone). A few at a time."""
     from duplicates import parallel  # here to avoid a circular import
 
     def fix(it):
-        row = store.query("SELECT * FROM photos WHERE id = ?", (it["id"],))
-        with open(os.path.join(backup_dir, it["backup"]), "rb") as f:
-            original = f.read()
+        row = store.query("SELECT applied_rot FROM photos WHERE id = ?", (it["id"],))
         rot = row[0]["applied_rot"] if row else 0
+        original = _original_bytes(od, it["id"], it["source"])
+        current = od.download(f"/me/drive/items/{q(it['id'])}/content")
+        if _picture_data(original) != _picture_data(current):
+            return "changed"
         try:
-            try:
-                fixed, old_tag, new_tag = retag_jpeg(original, rot)
-            except CorruptTag:
-                # Its tag was reset to upright before it was turned, so turn from upright.
-                fixed, old_tag, new_tag = retag_jpeg(original, 0, force_tag=DEG_TO_TAG[rot % 360])
-            note, applied, left = f"Repaired: details restored, turned {rot}° (tag {old_tag} → {new_tag})", rot, False
-        except Unsupported:
-            fixed, note, applied, left = original, "Repaired: original put back (it can't be turned safely)", 0, True
+            fixed, old_tag, new_tag = retag_jpeg(original, rot)
+        except CorruptTag:
+            # Its tag was reset to upright before it was turned, so turn from upright.
+            fixed, old_tag, new_tag = retag_jpeg(original, 0, force_tag=DEG_TO_TAG[rot % 360])
         od.replace_content(it["id"], fixed)
-        store.mark_applied(it["id"], applied, note)
-        return left
+        store.mark_applied(it["id"], rot, f"Repaired: details restored, turned {rot}° (tag {old_tag} → {new_tag})")
+        if it["source"].get("date"):
+            keep_file_dates(od, it["id"], {"lastModifiedDateTime": it["source"]["date"]})
+        return "done"
 
-    done = failed = left = n = 0
-    for it, was_left, err in parallel(items, fix, workers=4):
+    counts = {"done": 0, "failed": 0, "changed": 0, "cant_turn": 0}
+    for n, (it, res, err) in enumerate(parallel(items, fix, workers=4), 1):
         if it is None:
-            return {"done": done, "failed": failed, "left_unturned": left, "stopped": True}
-        n += 1
-        if err is None:
-            done, left = done + 1, left + bool(was_left)
+            return {**counts, "stopped": True}
+        if isinstance(err, Unsupported):
+            counts["cant_turn"] += 1
+        elif err is not None:
+            counts["failed"] += 1
         else:
-            store.mark_failed(it["id"], f"Repair failed: {err}")
-            failed += 1
+            counts[res] += 1
         progress(f"Repairing photo details… {n:,} of {len(items):,}", n, len(items))
-    return {"done": done, "failed": failed, "left_unturned": left, "stopped": False}
+    return {**counts, "stopped": False}
 
 
 def apply_all(od: OneDrive, store, backup_dir: str, progress, preview_path, workers: int = 4, year=None) -> dict:

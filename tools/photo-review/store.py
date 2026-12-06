@@ -123,7 +123,7 @@ class Store:
         """Photos still to turn (only JPEGs can be), optionally for one year."""
         return self.query(
             f"""
-            SELECT * FROM (SELECT id, name, folder, year, size, applied_rot, {EFFECTIVE} FROM photos)
+            SELECT * FROM (SELECT id, name, folder, year, size, applied_rot, apply_note, {EFFECTIVE} FROM photos)
             WHERE rot != applied_rot
               AND (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')
               AND (? IS NULL OR year = ?)
