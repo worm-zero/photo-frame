@@ -112,6 +112,9 @@ def under(path: str, prefix: str) -> bool:
     path, prefix = path.lower().strip("/"), prefix.lower().strip("/")
     return path == prefix or path.startswith(prefix + "/")
 CLEAN = ("camera roll",)
+# A top folder in Pictures named like "Helen's Photos" is someone's library, even before it
+# has year folders.
+PERSON_RE = re.compile(r"['’]s (photos|pictures)$", re.I)
 YEAR = re.compile(r"^(19|20)\d\d\b")
 PARTIAL_MIN = 0.5    # also list folders at least this duplicated...
 PARTIAL_FILES = 20   # ...with at least this many files
@@ -249,6 +252,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     # Helen's Photos), not counting year folders a phone makes inside Camera Roll.
     person_libs = {library(f) for f in folders
                    if YEAR.match(folders[f][0].lower()) and not in_clean_area(f) and library(f) not in (None, f)}
+    person_libs |= {f for f, (name, parent) in folders.items() if parent == pics_id and PERSON_RE.search(name)}
 
     def counts_as_copy(i, j, fid):
         """Whether file j can stand in for file i if folder fid (holding i) is deleted."""

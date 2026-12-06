@@ -25,7 +25,7 @@ import sys
 import webbrowser
 from collections import Counter, defaultdict
 
-from duplicates import CLEAN, Refusal, file_key, gb, is_junk, list_drive
+from duplicates import CLEAN, PERSON_RE, Refusal, file_key, gb, is_junk, list_drive
 from onedrive import NotSignedIn, OneDrive
 from rehome import do_moves
 
@@ -105,7 +105,8 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
     def library(path):
         parts = path.split("/")
         return parts[1].lower() if len(parts) > 1 else ""
-    libraries = {library(path_of(p)) for p in year_parents}
+    libraries = {library(path_of(p)) for p in year_parents} | {
+        folders[f][0].lower() for f in folders if folders[f][1] == pics_id and PERSON_RE.search(folders[f][0])}
     base_lib = library(base)
     for f in src_folders:
         lib = library(path_of(f))
