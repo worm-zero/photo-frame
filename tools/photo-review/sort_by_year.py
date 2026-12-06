@@ -52,7 +52,7 @@ def year_of(item: dict):
     return None, "no date found"
 
 
-def plan(root_id, pics_id, folders, items, sources):
+def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLDER):
     chain_cache, path_cache = {}, {}
 
     def chain_of(fid):
@@ -77,7 +77,13 @@ def plan(root_id, pics_id, folders, items, sources):
 
     year_parents = Counter(folders[f][1] for f in folders if pics_id in chain_of(f)
                            and re.fullmatch(r"(19|20)\d\d", folders[f][0]))
-    base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
+    if base:
+        base = base.strip("/")
+        if not base.lower().startswith(path_of(pics_id).lower() + "/") and base.lower() != path_of(pics_id).lower():
+            base = f"{path_of(pics_id)}/{base}"
+    else:
+        base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
+    subfolder = (subfolder or "").strip("/")
 
     existing = defaultdict(set)
     moves = []
@@ -89,7 +95,7 @@ def plan(root_id, pics_id, folders, items, sources):
         if parent not in src_folders or is_junk(it.get("name", "")):
             continue
         year, how = year_of(it)
-        dest = f"{base}/{year or 'Undated'}/{SUBFOLDER}"
+        dest = f"{base}/{year or 'Undated'}" + (f"/{subfolder}" if subfolder else "")
         moves.append({"id": it["id"], "name": it.get("name", ""), "from": path_of(parent), "to": dest,
                       "why": how, "size": it.get("size") or 0, "year": year or "Undated"})
 

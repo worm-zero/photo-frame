@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Photo review</title>
+<title>Photo tools · Turn &amp; hide</title>
 <style>
   :root {
     --bg: #f4f4f2; --panel: #ffffff; --text: #1c1c1a; --muted: #6b6b66; --line: #e2e2dd;
@@ -52,6 +52,13 @@
   .tile:hover .acts { display: flex; }
   .acts button { padding: 2px 7px; font-size: 13px; background: rgba(255,255,255,.92); color: #111; border: 0; }
   .empty { color: var(--muted); padding: 40px 0; text-align: center; }
+  nav { display: flex; gap: 4px; }
+  nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; }
+  nav a.on { background: var(--bg); color: var(--text); font-weight: 600; }
+  .track { height: 6px; background: rgba(0,0,0,.12); border-radius: 99px; overflow: hidden; margin-top: 6px; position: relative; }
+  .fill { height: 100%; background: currentColor; opacity: .7; border-radius: 99px; transition: width .4s ease; }
+  .track.busy .fill { width: 30%; position: absolute; animation: slide 1.4s ease-in-out infinite; }
+  @keyframes slide { from { left: -30%; } to { left: 100%; } }
   dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); max-width: 460px; }
   dialog .code { font-size: 28px; letter-spacing: 3px; font-weight: 700; margin: 8px 0 14px; }
 </style>
@@ -59,7 +66,8 @@
 <body>
 <header>
   <div class="bar">
-    <h1>Photo review</h1>
+    <h1>Photo tools</h1>
+    <nav><a href="/" class="on">Turn &amp; hide photos</a><a href="/tidy">Tidy up</a></nav>
     <div class="status" id="status">Loading…</div>
     <button id="signinBtn" hidden>Sign in to OneDrive</button>
     <button id="scanBtn">Scan OneDrive</button>
@@ -114,7 +122,20 @@ async function refreshStatus() {
   $("status").innerHTML = s;
 
   const b = $("banner");
-  if (busy) { b.className = "banner"; b.style.display = "block"; b.textContent = status.message; }
+  if (busy) {
+    b.className = "banner"; b.style.display = "block";
+    let done = status.done, total = status.total;
+    if (done == null) {
+      const m = /([\d,]+) of ([\d,]+)/.exec(status.message || "");
+      if (m) { done = +m[1].replace(/,/g, ""); total = +m[2].replace(/,/g, ""); }
+    }
+    const label = status.job === "scan" ? "" : status.job === "apply" ? "" : status.job + " — ";
+    b.innerHTML = "";
+    b.append(label + status.message + (total ? `  (${Math.floor(100 * done / total)}%)` : ""));
+    const t = document.createElement("div"); t.className = total ? "track" : "track busy";
+    const f = document.createElement("div"); f.className = "fill"; if (total) f.style.width = Math.min(100, 100 * done / total) + "%";
+    t.appendChild(f); b.appendChild(t);
+  }
   else if (status.error) { b.className = "banner error"; b.style.display = "block"; b.textContent = status.error; }
   else if (status.result && status.result.fixed !== undefined) {
     const r = status.result;

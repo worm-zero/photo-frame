@@ -28,6 +28,25 @@ the photo frame.
 - **Limits:** only JPEG photos can be turned this way. HEIC and RAW (e.g. Nikon .NEF) files
   are skipped and listed.
 
+## Tidy up (the second tab)
+
+The **Tidy up** tab at the top of the page holds the other tools, in the order you'd use them.
+Each one checks first and shows what it would do; nothing changes until you press the button
+under the results and confirm. A progress bar shows how far a job has got.
+
+1. **Find duplicates.** Folders and files saved more than once. Year folders are kept; temporary
+   folders and dumping folders like Camera Roll are cleared first. Tick what to remove and move it
+   to the OneDrive recycle bin.
+2. **Empty a folder into your filed folders.** Moves photos that exist only in one folder (an old
+   mirror, a temp folder) into your filed folders, so that folder can then be deleted.
+3. **Sort phone photos into year folders.** E.g. Camera Roll → *Andy's Photos/2016/Phone*. Choose
+   whose year folders to use (Andy's or Helen's).
+4. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
+
+After moving or deleting, press **Update the photo list** so the gallery catches up.
+The same tools can also be run from the command line (`duplicates.py`, `rehome.py`,
+`sort_by_year.py`, `verify.py`; add `--help` for the options).
+
 ## Setting it up (Windows)
 
 1. **Install Python 3.11 or later** from python.org, ticking **Add python.exe to PATH**.

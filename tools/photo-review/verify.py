@@ -54,17 +54,11 @@ def exif_block(data: bytes):
     return None
 
 
-def main():
-    config = {"client_id": DEFAULT_CLIENT_ID}
-    cfg = os.path.join(DATA, "config.json")
-    if os.path.exists(cfg):
-        with open(cfg, encoding="utf-8") as f:
-            config.update(json.load(f))
-    od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
-    store = Store(os.path.join(DATA, "review.db"))
-
+def run_verify(od: OneDrive, store, progress=None) -> dict:
+    """Reads back the rotation tag of every turned photo and summarises what's left.
+    progress(message, done, total) is called as it goes."""
+    report = progress or (lambda msg, done=None, total=None: print(f"\r  {msg}", end="", flush=True))
     turned = store.query("SELECT id, name, folder, year, apply_note FROM photos WHERE apply_note LIKE 'Turned%'")
-    print(f"Checking {len(turned):,} turned photos in OneDrive…")
     ok, wrong = 0, []
     with ThreadPoolExecutor(max_workers=6) as pool:
         futs = {pool.submit(read_tag, od, p["id"]): p for p in turned}
@@ -78,9 +72,8 @@ def main():
             if actual == expected:
                 ok += 1
             else:
-                wrong.append((p, expected, actual))
-            print(f"\r  {n:,} of {len(turned):,}", end="", flush=True)
-    print()
+                wrong.append({"path": f"{p['folder']}/{p['name']}", "expected": expected, "found": str(actual)})
+            report(f"Checking turned photos in OneDrive… {n:,} of {len(turned):,}", n, len(turned))
 
     pending = store.pending_rotations()
     by_year = Counter(p["year"] for p in pending)
@@ -89,21 +82,34 @@ def main():
     not_jpeg = store.query(
         "SELECT COUNT(*) AS n FROM photos WHERE user_rot IS NOT NULL AND user_rot != applied_rot "
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
+    return {"checked": len(turned), "ok": ok, "wrong": wrong, "pending": len(pending),
+            "pending_by_year": dict(sorted(by_year.items())), "notes": [[r["apply_note"], r["n"]] for r in skipped],
+            "not_jpeg": not_jpeg, "all_good": not wrong and not pending}
 
-    print()
-    print(f"Turned and confirmed in OneDrive: {ok:,}")
-    print(f"Turned but OneDrive doesn't match: {len(wrong):,}")
-    for p, exp, act in wrong[:30]:
-        print(f"    {p['folder']}/{p['name']}  expected tag {exp}, found {act}")
-    print(f"Still waiting to be turned: {len(pending):,}"
-          + (" (" + ", ".join(f"{y}: {n}" for y, n in sorted(by_year.items())) + ")" if pending else ""))
-    if skipped:
+
+def main():
+    config = {"client_id": DEFAULT_CLIENT_ID}
+    cfg = os.path.join(DATA, "config.json")
+    if os.path.exists(cfg):
+        with open(cfg, encoding="utf-8") as f:
+            config.update(json.load(f))
+    od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
+    store = Store(os.path.join(DATA, "review.db"))
+    r = run_verify(od, store)
+    print("\n")
+    print(f"Turned and confirmed in OneDrive: {r['ok']:,}")
+    print(f"Turned but OneDrive doesn't match: {len(r['wrong']):,}")
+    for w in r["wrong"][:30]:
+        print(f"    {w['path']}  expected tag {w['expected']}, found {w['found']}")
+    print(f"Still waiting to be turned: {r['pending']:,}"
+          + (" (" + ", ".join(f"{y}: {n}" for y, n in r["pending_by_year"].items()) + ")" if r["pending"] else ""))
+    if r["notes"]:
         print("Notes on photos skipped or failed last time:")
-        for r in skipped:
-            print(f"    {r['n']:,} × {r['apply_note']}")
-    if not_jpeg:
-        print(f"Photos you turned that can't be fixed this way (not JPEG): {not_jpeg:,}")
-    if not wrong and not pending:
+        for note, n in r["notes"]:
+            print(f"    {n:,} × {note}")
+    if r["not_jpeg"]:
+        print(f"Photos you turned that can't be fixed this way (not JPEG): {r['not_jpeg']:,}")
+    if r["all_good"]:
         print("\nAll good: every photo flagged for turning has been turned in OneDrive.")
 
 

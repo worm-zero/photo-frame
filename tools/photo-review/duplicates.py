@@ -78,8 +78,9 @@ def file_key(item: dict):
     return ("name+size", item.get("name", "").lower(), item.get("size"))
 
 
-def list_drive(od: OneDrive, everywhere: bool = False):
+def list_drive(od: OneDrive, everywhere: bool = False, progress=None):
     """Lists Pictures (or, with everywhere, the whole OneDrive): folders and files."""
+    report = progress or say
     root = od.get_json("/me/drive/root?$select=id")
     pics = od.get_json("/me/drive/special/photos?$select=id,name")
     folders, files = {pics["id"]: (pics.get("name", "Pictures"), root["id"])}, []
@@ -97,14 +98,17 @@ def list_drive(od: OneDrive, everywhere: bool = False):
                 folders[it["id"]] = (it.get("name", ""), parent if it["id"] != root["id"] else None)
             elif "file" in it:
                 files.append(it)
-        say(f"Listing {'your OneDrive' if everywhere else 'Pictures'}… {seen:,} items so far")
+        report(f"Listing {'your OneDrive' if everywhere else 'Pictures'}… {seen:,} items so far")
         url = page.get("@odata.nextLink")
-    print()
+    if progress is None:
+        print()
     return root["id"], pics["id"], folders, files
 
 
 def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), everywhere=False):
     keep_terms = [k.lower() for k in keep_terms if k.strip()]
+    clean_labels = ["Camera Roll"] + [c.strip("/") for c in clean_terms
+                                      if c.strip() and c.strip("/").split("/")[-1].lower() not in CLEAN]
     clean_terms = [c.lower().strip("/") for c in clean_terms if c.strip()]
     chain = {}
 
@@ -187,7 +191,9 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
             total[anc] += 1
             size[anc] += f["size"]
             members[anc].append(i)
-            if any(anc not in oc and t >= tier(anc) for oc, t in others):
+            # A copy only counts if it's at least as well filed as this file is now (so a
+            # photo in a year folder is never "covered" by a copy in a temp or mirror folder).
+            if any(anc not in oc and t >= max(tier(anc), tier(f["folder"])) for oc, t in others):
                 covered[anc] += 1
 
     # ---- Whole folders ----
@@ -208,7 +214,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
         gone = set(chosen) | {fid}
         ok = all(
             any(not deleted(files[j]["folder"], gone) for j in where[files[i]["key"]]
-                if j != i and not in_clean_area(files[j]["folder"]) and tier(files[j]["folder"]) >= tier(fid))
+                if j != i and not in_clean_area(files[j]["folder"])
+                and tier(files[j]["folder"]) >= max(tier(fid), tier(files[i]["folder"])))
             for i in members[fid]
         )
         (chosen if ok else held).append(fid)
@@ -238,7 +245,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
         for i in members[fid]:
             keep = {files[j]["folder"] for j in where[files[i]["key"]]
                     if j != i and not gone_file(j) and not in_clean_area(files[j]["folder"])
-                    and tier(files[j]["folder"]) >= tier(fid)}
+                    and tier(files[j]["folder"]) >= max(tier(fid), tier(files[i]["folder"]))}
             for d in keep:
                 tally[path_of(d)] += 1
             if pics_id in chain_of(fid) and keep and not any(pics_id in chain_of(d) for d in keep):
@@ -248,7 +255,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     safe = []
     for fid in chosen:
         top, outside = copies_in(fid)
-        safe.append({"path": path_of(fid), "files": total[fid], "bytes": size[fid], "copies": top,
+        safe.append({"id": fid, "path": path_of(fid), "files": total[fid], "bytes": size[fid], "copies": top,
                      "outside_pics": outside,
                      "subfolders": sum(1 for f in folders if f != fid and fid in chain_of(f))})
     held_rows = []
@@ -273,7 +280,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
 
     weak = sum(1 for f in files if f["key"][0] == "name+size")
     return {"scope": "your whole OneDrive" if everywhere else "Pictures",
-            "cleaned": ["Camera Roll"] + list(clean_terms), "files": len(files), "junk": junk, "weak": weak, "safe": safe, "held": held_rows,
+            "cleaned": clean_labels, "files": len(files), "junk": junk, "weak": weak, "safe": safe, "held": held_rows,
             "partial": partial[:60], "clean": clean}
 
 
@@ -358,6 +365,31 @@ then run this again. (A copy in Camera Roll doesn't count, as that's being clear
             w.writerow([c["path"], c["kept"], c["size"]])
 
 
+def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
+    """Moves the listed duplicate files, then the listed folders, to the recycle bin.
+    progress(message, done, total) is called as it goes. Returns a summary."""
+    report = progress or (lambda msg, done=None, total=None: say(msg))
+    todo = [("file", c["id"], c["path"], c.get("kept", "")) for c in clean] + \
+           [("folder", f["id"], f["path"], "") for f in folders]
+    log_path = os.path.join(DATA, f"deleted-{time.strftime('%Y%m%d-%H%M%S')}.csv")
+    done = failed = 0
+    stopped = False
+    with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
+        w = csv.writer(log)
+        w.writerow(["Deleted", "Already filed as", "Result"])
+        for n, (kind, item_id, path, kept) in enumerate(todo, 1):
+            try:
+                r = od.request("DELETE", f"/me/drive/items/{q(item_id)}")
+            except requests.RequestException:
+                stopped = True
+                break
+            ok = r.status_code in (204, 404)
+            done, failed = done + ok, failed + (not ok)
+            w.writerow([path + ("/" if kind == "folder" else ""), kept, "ok" if ok else f"failed ({r.status_code})"])
+            report(f"Moving to the recycle bin… {n:,} of {len(todo):,}", n, len(todo))
+    return {"done": done, "failed": failed, "stopped": stopped, "log": log_path}
+
+
 def delete_clean(od: OneDrive, clean: list):
     if not clean:
         print("There are no duplicate Camera Roll files to delete.")
@@ -367,24 +399,12 @@ def delete_clean(od: OneDrive, clean: list):
     if input("Type DELETE to go ahead, or anything else to stop: ").strip() != "DELETE":
         print("Stopped. Nothing was deleted.")
         return
-    log_path = os.path.join(DATA, f"deleted-{time.strftime('%Y%m%d-%H%M%S')}.csv")
-    done = failed = 0
-    with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
-        w = csv.writer(log)
-        w.writerow(["Deleted", "Already filed as", "Result"])
-        for n, c in enumerate(clean, 1):
-            try:
-                r = od.request("DELETE", f"/me/drive/items/{q(c['id'])}")
-            except requests.RequestException:
-                print(f"\nLost the connection to OneDrive after {done:,} files. Nothing is half-done: "
-                      "run the same command again to carry on.")
-                break
-            ok = r.status_code in (204, 404)
-            done, failed = done + ok, failed + (not ok)
-            w.writerow([c["path"], c["kept"], "ok" if ok else f"failed ({r.status_code})"])
-            say(f"Deleting… {n:,} of {len(clean):,}")
-    print(f"\rDone: {done:,} moved to the recycle bin, {failed:,} failed. Log: {log_path}".ljust(110))
-    if failed:
+    r = delete_files(od, clean)
+    if r["stopped"]:
+        print(f"\nLost the connection to OneDrive after {r['done']:,} files. Nothing is half-done: "
+              "run the same command again to carry on.")
+    print(f"\rDone: {r['done']:,} moved to the recycle bin, {r['failed']:,} failed. Log: {r['log']}".ljust(110))
+    if r["failed"]:
         print("Run this again to retry the ones that failed.")
 
 

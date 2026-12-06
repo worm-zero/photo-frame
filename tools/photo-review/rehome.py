@@ -120,7 +120,10 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
 
     # The folder holding most year folders, e.g. Pictures/Andy's Photos.
     year_parents = Counter(folders[f][1] for f in folders if in_pictures(f) and re.fullmatch(r"(19|20)\d\d", folders[f][0]))
-    year_base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
+    # Prefer the year folders that sit above the folder being emptied (e.g. Helen's Photos
+    # for a folder inside Helen's Photos); otherwise the place with the most year folders.
+    near = [c for c, _ in year_parents.most_common() if any(c in chain_of(r) for r in src_roots)]
+    year_base = path_of(near[0]) if near else (path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id))
 
     def destination(d, idx):
         if d in home:
@@ -223,15 +226,10 @@ class FolderMaker:
         return self.by_path[key]
 
 
-def do_moves(od, root_id, folders, p):
-    if not p["moves"]:
-        print("Nothing to move.")
-        return
-    print(f"\n{len(p['moves']):,} photos will be moved into {len({m['to'] for m in p['moves']})} folders "
-          f"(see the report). Nothing is deleted.")
-    if input("Type MOVE to go ahead, or anything else to stop: ").strip() != "MOVE":
-        print("Stopped. Nothing was moved.")
-        return
+def move_files(od, root_id, folders, moves, progress=None):
+    """Moves each planned file, creating folders as needed. progress(message, done, total)
+    is called as it goes. Returns a summary."""
+    report = progress or (lambda msg, done=None, total=None: say(msg))
 
     def path_of(fid):
         out, cur = [], fid
@@ -246,8 +244,8 @@ def do_moves(od, root_id, folders, p):
     with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
         w = csv.writer(log)
         w.writerow(["From", "File", "To", "New name", "Result"])
-        for n, m in enumerate(p["moves"], 1):
-            say(f"Moving… {n:,} of {len(p['moves']):,}")
+        for n, m in enumerate(moves, 1):
+            report(f"Moving… {n:,} of {len(moves):,}", n, len(moves))
             try:
                 dest = maker.get(m["to"])
                 body = {"parentReference": {"id": dest}}
@@ -260,8 +258,21 @@ def do_moves(od, root_id, folders, p):
                 ok, result = False, f"failed ({ex})"
             done, failed = done + ok, failed + (not ok)
             w.writerow([m["from"], m["name"], m["to"], m["new_name"], result])
-    print(f"\rDone: {done:,} moved, {failed:,} failed. Log: {log_path}".ljust(110))
-    if failed:
+    return {"done": done, "failed": failed, "log": log_path}
+
+
+def do_moves(od, root_id, folders, p):
+    if not p["moves"]:
+        print("Nothing to move.")
+        return
+    print(f"\n{len(p['moves']):,} photos will be moved into {len({m['to'] for m in p['moves']})} folders "
+          f"(see the report). Nothing is deleted.")
+    if input("Type MOVE to go ahead, or anything else to stop: ").strip() != "MOVE":
+        print("Stopped. Nothing was moved.")
+        return
+    r = move_files(od, root_id, folders, p["moves"])
+    print(f"\rDone: {r['done']:,} moved, {r['failed']:,} failed. Log: {r['log']}".ljust(110))
+    if r["failed"]:
         print("Run this again to retry; photos already moved won't be planned again.")
 
 

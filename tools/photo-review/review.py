@@ -15,8 +15,12 @@ import webbrowser
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import ai
+import duplicates
 import fixer
+import rehome
 import scanner
+import sort_by_year
+import verify
 from onedrive import NotSignedIn, OneDrive
 from store import Store
 
@@ -42,7 +46,7 @@ app = Flask(__name__, static_folder=None)
 
 # ---- Background jobs (one at a time) ----
 
-job = {"name": None, "message": "", "error": None, "result": None}
+job = {"name": None, "message": "", "error": None, "result": None, "done": None, "total": None}
 job_lock = threading.Lock()
 
 
@@ -50,10 +54,11 @@ def run_job(name, fn):
     with job_lock:
         if job["name"]:
             return False
-        job.update(name=name, message="Starting…", error=None, result=None)
+        job.update(name=name, message="Starting…", error=None, result=None, done=None, total=None)
 
-    def progress(msg):
+    def progress(msg, done=None, total=None):
         job["message"] = msg
+        job["done"], job["total"] = done, total
 
     def worker():
         try:
@@ -158,6 +163,8 @@ def api_status():
         message=job["message"],
         error=job["error"],
         result=job["result"],
+        done=job["done"],
+        total=job["total"],
         photos=store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"],
         to_rotate=len(pending),
         to_hide=len(store.hidden_ids()),
@@ -218,6 +225,199 @@ def thumb(photo_id):
     resp = send_file(path, mimetype="image/jpeg", conditional=True)
     resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+# ---- Tidy-up tools ----
+# Each tool works in two steps: a check that plans what would change (and writes a report),
+# then, if you go ahead, the change itself, carried out from that same plan.
+
+tools_state = {}
+PLAN_LIFETIME = 30 * 60  # a plan older than this must be checked again before acting on it
+REPORTS = {"duplicates": duplicates.REPORT, "rehome": rehome.REPORT, "sort": sort_by_year.REPORT}
+
+
+def _clean_list(values):
+    return [v.strip() for v in (values or []) if v and v.strip()]
+
+
+def _fresh_plan(tool):
+    state = tools_state.get(tool)
+    if not state or time.time() - state["at"] > PLAN_LIFETIME:
+        return None
+    return state
+
+
+def _children(item_path):
+    out, url = [], f"{item_path}/children?$select=id,name,folder&$top=999"
+    while url:
+        page = od.get_json(url)
+        out += [c for c in page.get("value", []) if "folder" in c]
+        url = page.get("@odata.nextLink")
+    return out
+
+
+@app.get("/api/folders")
+def api_folders():
+    """Folder names for the pickers: Pictures and two levels below it, plus the folders
+    that hold year folders (2014, 2015 …)."""
+    if not od.signed_in:
+        return jsonify(folders=[], year_bases=[])
+    pics = od.get_json("/me/drive/special/photos?$select=id,name")
+    top = pics.get("name", "Pictures")
+    folders, bases = [], []
+    for c in _children(f"/me/drive/items/{pics['id']}"):
+        path = f"{top}/{c['name']}"
+        folders.append(path)
+        kids = _children(f"/me/drive/items/{c['id']}") if c["folder"].get("childCount") else []
+        folders += [f"{path}/{k['name']}" for k in kids]
+        if any(k["name"].isdigit() and len(k["name"]) == 4 for k in kids):
+            bases.append(path)
+    folders = [f for f in folders if not (f.split("/")[-1].isdigit() and len(f.split("/")[-1]) == 4)]
+    return jsonify(folders=sorted(folders, key=str.lower), year_bases=bases)
+
+
+def _summary_duplicates(result):
+    return {
+        "files": result["files"], "scope": result["scope"],
+        "safe": [{"id": s["id"], "path": s["path"], "files": s["files"], "bytes": s["bytes"]} for s in result["safe"]],
+        "clean": len(result["clean"]), "clean_bytes": sum(c["size"] for c in result["clean"]),
+        "cleaned": result["cleaned"], "held": [h["path"] for h in result["held"]],
+        "partial": [{"path": p["path"], "unique": len(p["unique"]), "files": p["files"]} for p in result["partial"][:10]],
+    }
+
+
+@app.post("/api/tool/duplicates")
+def api_tool_duplicates():
+    body = request.get_json(silent=True) or {}
+    keep, clean, everywhere = _clean_list(body.get("keep")), _clean_list(body.get("clean")), bool(body.get("everywhere"))
+
+    def work(progress):
+        root_id, pics_id, folders, items = duplicates.list_drive(od, everywhere, progress)
+        progress("Comparing files…")
+        result = duplicates.analyse(root_id, pics_id, folders, items, keep, clean, everywhere)
+        duplicates.write_report(result, keep)
+        tools_state["duplicates"] = {"at": time.time(), "result": result}
+        return {"tool": "duplicates", "stage": "checked", "summary": _summary_duplicates(result)}
+
+    return jsonify(started=run_job("Finding duplicates", work))
+
+
+@app.post("/api/tool/duplicates/delete")
+def api_tool_duplicates_delete():
+    state = _fresh_plan("duplicates")
+    if not state:
+        return jsonify(error="Please run the check again first: the last one is more than 30 minutes old."), 400
+    body = request.get_json(silent=True) or {}
+    chosen = set(body.get("folders") or [])
+    folders = [s for s in state["result"]["safe"] if s["id"] in chosen]
+    clean = state["result"]["clean"] if body.get("files", True) else []
+
+    def work(progress):
+        r = duplicates.delete_files(od, clean, progress, folders)
+        tools_state.pop("duplicates", None)
+        return {"tool": "duplicates", "stage": "deleted", "summary": r}
+
+    return jsonify(started=run_job("Deleting duplicates", work))
+
+
+@app.post("/api/tool/rehome")
+def api_tool_rehome():
+    body = request.get_json(silent=True) or {}
+    folder, clean = (body.get("folder") or "").strip(), _clean_list(body.get("clean"))
+    if not folder:
+        return jsonify(error="Choose the folder to empty first."), 400
+
+    def work(progress):
+        root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
+        progress("Working out where each photo should go…")
+        p = rehome.plan(root_id, pics_id, folders, items, folder.split("/", 1)[-1] if folder.lower().startswith("pictures/") else folder, clean)
+        if p is None:
+            raise ValueError(f'No folder in Pictures matches "{folder}".')
+        rehome.write_report(p)
+        tools_state["rehome"] = {"at": time.time(), "plan": p, "root": root_id, "folders": folders}
+        return {"tool": "rehome", "stage": "checked", "summary": {
+            "moves": len(p["moves"]), "total": p["total"], "sources": p["sources"],
+            "bytes": sum(m["size"] for m in p["moves"]), "destinations": len({m["to"] for m in p["moves"]})}}
+
+    return jsonify(started=run_job("Planning moves", work))
+
+
+@app.post("/api/tool/rehome/move")
+def api_tool_rehome_move():
+    state = _fresh_plan("rehome")
+    if not state:
+        return jsonify(error="Please plan the moves again first: the last plan is more than 30 minutes old."), 400
+
+    def work(progress):
+        r = rehome.move_files(od, state["root"], state["folders"], state["plan"]["moves"], progress)
+        tools_state.pop("rehome", None)
+        return {"tool": "rehome", "stage": "moved", "summary": r}
+
+    return jsonify(started=run_job("Moving photos", work))
+
+
+@app.post("/api/tool/sort")
+def api_tool_sort():
+    body = request.get_json(silent=True) or {}
+    sources = _clean_list(body.get("sources")) or sort_by_year.DEFAULT_SOURCES
+    base, subfolder = (body.get("base") or "").strip() or None, (body.get("subfolder") or "").strip()
+
+    def work(progress):
+        root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
+        progress("Working out the year of each photo…")
+        p = sort_by_year.plan(root_id, pics_id, folders, items, sources, base, subfolder)
+        if p is None:
+            raise ValueError("Couldn't find the folders to sort: " + ", ".join(sources))
+        sort_by_year.write_report(p)
+        tools_state["sort"] = {"at": time.time(), "plan": p, "root": root_id, "folders": folders}
+        years = {}
+        for m in p["moves"]:
+            years[m["year"]] = years.get(m["year"], 0) + 1
+        hows = {}
+        for m in p["moves"]:
+            hows[m["why"]] = hows.get(m["why"], 0) + 1
+        return {"tool": "sort", "stage": "checked", "summary": {
+            "moves": len(p["moves"]), "sources": p["sources"], "base": p["base"],
+            "bytes": sum(m["size"] for m in p["moves"]), "years": dict(sorted(years.items())), "how": hows}}
+
+    return jsonify(started=run_job("Planning the sort", work))
+
+
+@app.post("/api/tool/sort/move")
+def api_tool_sort_move():
+    state = _fresh_plan("sort")
+    if not state:
+        return jsonify(error="Please plan the sort again first: the last plan is more than 30 minutes old."), 400
+
+    def work(progress):
+        r = rehome.move_files(od, state["root"], state["folders"], state["plan"]["moves"], progress)
+        tools_state.pop("sort", None)
+        return {"tool": "sort", "stage": "moved", "summary": r}
+
+    return jsonify(started=run_job("Sorting photos", work))
+
+
+@app.post("/api/tool/verify")
+def api_tool_verify():
+    def work(progress):
+        return {"tool": "verify", "stage": "checked", "summary": verify.run_verify(od, store, progress)}
+
+    return jsonify(started=run_job("Checking turned photos", work))
+
+
+@app.get("/report/<name>")
+def report(name):
+    path = REPORTS.get(name)
+    if not path or not os.path.exists(path):
+        abort(404)
+    resp = send_file(path, mimetype="text/html")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@app.get("/tidy")
+def tidy():
+    return send_from_directory(os.path.join(HERE, "static"), "tidy.html")
 
 
 @app.get("/")

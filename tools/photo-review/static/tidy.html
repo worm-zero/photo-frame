@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo tools · Tidy up</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --panel: #ffffff; --text: #1c1c1a; --muted: #6b6b66; --line: #e2e2dd;
+    --accent: #2f5fd0; --warn: #b4531a; --ok: #2c7a3f; --danger: #b42318; --soft: #eef2fc;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161615; --panel: #212120; --text: #ececea; --muted: #9a9a94; --line: #333331;
+            --accent: #7aa2ff; --warn: #f0a26e; --ok: #7bd18f; --danger: #ff8a7a; --soft: #232a3a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--panel); border-bottom: 1px solid var(--line); }
+  .bar { display: flex; align-items: center; gap: 14px; padding: 10px 16px; flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  nav { display: flex; gap: 4px; }
+  nav a { padding: 6px 12px; border-radius: 8px; color: var(--muted); text-decoration: none; }
+  nav a.on { background: var(--soft); color: var(--text); font-weight: 600; }
+  .who { color: var(--muted); margin-left: auto; }
+  button, .btn { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           padding: 7px 14px; border-radius: 8px; cursor: pointer; text-decoration: none; display: inline-block; }
+  button:hover, .btn:hover { border-color: var(--accent); }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+  button:disabled { opacity: .45; cursor: default; }
+
+  .progress { display: none; padding: 10px 16px 12px; border-top: 1px solid var(--line); background: var(--soft); }
+  .progress.show { display: block; }
+  .progress .msg { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 6px; }
+  .progress .msg b { font-weight: 600; }
+  .track { height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; position: relative; }
+  .fill { height: 100%; width: 0; background: var(--accent); border-radius: 99px; transition: width .4s ease; }
+  .track.busy .fill { width: 30%; position: absolute; animation: slide 1.4s ease-in-out infinite; }
+  @keyframes slide { from { left: -30%; } to { left: 100%; } }
+  .progress.error { background: #fde3e0; color: #7a1d12; }
+  @media (prefers-color-scheme: dark) { .progress.error { background: #4a1f1a; color: #f6b9ae; } }
+
+  main { max-width: 980px; margin: 0 auto; padding: 18px 16px 80px; }
+  .intro { color: var(--muted); margin: 0 0 18px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 16px; }
+  .card h2 { font-size: 17px; margin: 0 0 4px; display: flex; align-items: center; gap: 10px; }
+  .num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+         background: var(--soft); color: var(--accent); font-size: 14px; font-weight: 700; }
+  .card p.what { color: var(--muted); margin: 0 0 14px; }
+  .field { margin: 10px 0; }
+  .field > label { display: block; font-weight: 600; margin-bottom: 4px; }
+  .field .hint { color: var(--muted); font-size: 13px; margin-top: 3px; }
+  input[type=text], select { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+                             background: var(--panel); color: var(--text); min-width: 320px; max-width: 100%; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chip { background: var(--soft); border-radius: 999px; padding: 3px 4px 3px 11px; display: inline-flex; align-items: center; gap: 4px; }
+  .chip button { border: 0; background: none; padding: 0 6px; color: var(--muted); }
+  .chips input { min-width: 260px; }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+  .result { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); display: none; }
+  .result.show { display: block; }
+  .big { font-size: 16px; margin: 0 0 8px; }
+  .good { color: var(--ok); font-weight: 600; }
+  .bad { color: var(--danger); font-weight: 600; }
+  table { border-collapse: collapse; width: 100%; margin: 8px 0; }
+  td, th { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-weight: 600; color: var(--muted); font-size: 13px; }
+  td.n { text-align: right; white-space: nowrap; }
+  .pill { display: inline-block; background: var(--soft); border-radius: 999px; padding: 2px 10px; margin: 2px; font-size: 13px; }
+  .muted { color: var(--muted); }
+  dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); max-width: 520px; padding: 20px 22px; }
+  dialog::backdrop { background: rgba(0,0,0,.35); }
+  dialog h3 { margin: 0 0 8px; }
+  dialog .actions { justify-content: flex-end; }
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <h1>Photo tools</h1>
+    <nav><a href="/">Turn &amp; hide photos</a><a href="/tidy" class="on">Tidy up</a></nav>
+    <span class="who" id="who">…</span>
+    <button id="rescanBtn" title="Fetch the latest list of photos for the gallery">Update the photo list</button>
+  </div>
+  <div class="progress" id="progress">
+    <div class="msg"><span><b id="progName"></b> <span id="progMsg"></span></span><span id="progPct"></span></div>
+    <div class="track" id="track"><div class="fill" id="fill"></div></div>
+  </div>
+</header>
+
+<main>
+  <p class="intro">Work down the page. Each step <b>checks first</b> and shows you exactly what it would do.
+    Nothing in OneDrive changes until you press the button under the results and confirm. Moves never change a
+    photo, and anything deleted goes to the OneDrive recycle bin.</p>
+
+  <!-- 1. Duplicates -->
+  <section class="card" id="dup">
+    <h2><span class="num">1</span>Find duplicates</h2>
+    <p class="what">Finds photos saved more than once. Year folders are kept; temporary folders and the
+      phone's dumping folders are cleared first. A folder is only offered for deletion when every photo in it is
+      kept somewhere at least as well organised.</p>
+    <div class="field">
+      <label>Clear out file by file</label>
+      <div class="chips" data-key="clean" data-default='["Pictures/Camera Roll","Pictures/Andy&#39;s Photos/Camera"]'></div>
+      <div class="hint">Dumping-ground folders such as Camera Roll: photos there that are already filed go; the rest stay.</div>
+    </div>
+    <div class="field">
+      <label>Always keep</label>
+      <div class="chips" data-key="keep" data-default='[]'></div>
+      <div class="hint">Optional. Folders that must never be suggested for deletion.</div>
+    </div>
+    <div class="field"><label style="font-weight:400"><input type="checkbox" id="everywhere"> Look in my whole OneDrive, not just Pictures</label></div>
+    <div class="actions"><button class="primary" data-run="dup">Check for duplicates</button></div>
+    <div class="result" id="dupResult"></div>
+  </section>
+
+  <!-- 2. Rehome -->
+  <section class="card" id="reh">
+    <h2><span class="num">2</span>Empty a folder into your filed folders</h2>
+    <p class="what">For a folder you want to get rid of (an old mirror, a temp folder): moves the photos that
+      exist <b>only</b> there into your filed folders, next to related photos or into a year folder from the date
+      taken. Afterwards step 1 will show the whole folder as safe to delete.</p>
+    <div class="field">
+      <label for="rehFolder">Folder to empty</label>
+      <input type="text" id="rehFolder" list="folderList" placeholder="e.g. Pictures/Zenfolio_Mirror">
+      <div class="hint">Copies in the "Clear out file by file" folders from step 1 don't count as filed.</div>
+    </div>
+    <div class="actions"><button class="primary" data-run="reh">Plan the moves</button></div>
+    <div class="result" id="rehResult"></div>
+  </section>
+
+  <!-- 3. Sort by year -->
+  <section class="card" id="srt">
+    <h2><span class="num">3</span>Sort phone photos into year folders</h2>
+    <p class="what">Moves everything in the folders below into year folders (e.g. <i>2016/Phone</i>), using the
+      date each photo was taken, or the date in its file name. Run it again now and then for new phone uploads.</p>
+    <div class="field">
+      <label>Folders to sort</label>
+      <div class="chips" data-key="sources" data-default='["Pictures/Camera Roll","Pictures/Andy&#39;s Photos/Camera"]'></div>
+    </div>
+    <div class="field">
+      <label for="srtBase">Into the year folders of</label>
+      <select id="srtBase"></select>
+    </div>
+    <div class="field">
+      <label for="srtSub">Inside each year, put them in</label>
+      <input type="text" id="srtSub" value="Phone" style="min-width:160px">
+      <div class="hint">Leave empty to put them straight into the year folder.</div>
+    </div>
+    <div class="actions"><button class="primary" data-run="srt">Plan the sort</button></div>
+    <div class="result" id="srtResult"></div>
+  </section>
+
+  <!-- 4. Verify -->
+  <section class="card" id="ver">
+    <h2><span class="num">4</span>Check turned photos</h2>
+    <p class="what">Reads each photo you've turned back from OneDrive and confirms the change is really there.
+      Changes nothing.</p>
+    <div class="actions"><button class="primary" data-run="ver">Check</button></div>
+    <div class="result" id="verResult"></div>
+  </section>
+</main>
+
+<datalist id="folderList"></datalist>
+
+<dialog id="confirmDlg">
+  <h3 id="cTitle"></h3>
+  <div id="cBody"></div>
+  <div class="actions">
+    <button id="cNo">Cancel</button>
+    <button id="cYes" class="danger"></button>
+  </div>
+</dialog>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const n = (x) => (x || 0).toLocaleString("en-GB");
+const size = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : Math.round(b / 1024 ** 2) + " MB";
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+let status = {}, polling = null, lastResultKey = null, busy = false;
+
+async function api(path, body) {
+  const opts = body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const r = await fetch(path, opts);
+  return r.json();
+}
+
+// ---------- Chips (lists of folders), remembered between visits ----------
+function chipsOf(key) { return document.querySelector(`.chips[data-key="${key}"]`); }
+function getChips(key) {
+  try { const v = JSON.parse(localStorage.getItem("chips." + key)); if (Array.isArray(v)) return v; } catch (e) {}
+  return JSON.parse(chipsOf(key).dataset.default);
+}
+function setChips(key, values) {
+  try { localStorage.setItem("chips." + key, JSON.stringify(values)); } catch (e) {}
+  drawChips(key);
+}
+function drawChips(key) {
+  const box = chipsOf(key), values = getChips(key);
+  box.innerHTML = "";
+  values.forEach((v, i) => {
+    const c = document.createElement("span"); c.className = "chip"; c.textContent = v;
+    const x = document.createElement("button"); x.textContent = "×"; x.title = "Remove";
+    x.onclick = () => setChips(key, values.filter((_, j) => j !== i));
+    c.appendChild(x); box.appendChild(c);
+  });
+  const inp = document.createElement("input"); inp.type = "text"; inp.setAttribute("list", "folderList");
+  inp.placeholder = "Add a folder, then press Enter";
+  inp.onkeydown = (e) => {
+    if (e.key === "Enter") add();
+  };
+  const add = () => {
+    const v = inp.value.trim();
+    if (v && !values.some((x) => x.toLowerCase() === v.toLowerCase())) setChips(key, [...values, v]);
+  };
+  inp.onchange = add;
+  box.appendChild(inp);
+}
+document.querySelectorAll(".chips").forEach((c) => drawChips(c.dataset.key));
+
+// ---------- Folder suggestions ----------
+async function loadFolders() {
+  const r = await api("/api/folders");
+  $("folderList").innerHTML = (r.folders || []).map((f) => `<option value="${esc(f)}">`).join("");
+  const saved = localStorage.getItem("srtBase");
+  const bases = r.year_bases || [];
+  $("srtBase").innerHTML = bases.length
+    ? bases.map((b) => `<option ${b === saved ? "selected" : ""}>${esc(b)}</option>`).join("")
+    : `<option value="">(the folder holding your year folders)</option>`;
+}
+$("srtBase").onchange = () => { try { localStorage.setItem("srtBase", $("srtBase").value); } catch (e) {} };
+
+// ---------- Confirm dialog ----------
+function confirmBox(title, html, yesText, danger = true) {
+  return new Promise((resolve) => {
+    $("cTitle").textContent = title; $("cBody").innerHTML = html;
+    $("cYes").textContent = yesText; $("cYes").className = danger ? "danger" : "primary";
+    $("cYes").onclick = () => { $("confirmDlg").close(); resolve(true); };
+    $("cNo").onclick = () => { $("confirmDlg").close(); resolve(false); };
+    $("confirmDlg").showModal();
+  });
+}
+
+// ---------- Running the tools ----------
+async function start(path, body) {
+  const r = await api(path, body);
+  if (r.error) { alert(r.error); return; }
+  if (!r.started) { alert("Something else is still running. Wait for it to finish, then try again."); return; }
+  refreshStatus();
+}
+
+document.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => {
+  const t = b.dataset.run;
+  if (t === "dup") start("/api/tool/duplicates", { clean: getChips("clean"), keep: getChips("keep"), everywhere: $("everywhere").checked });
+  if (t === "reh") {
+    if (!$("rehFolder").value.trim()) { alert("Type or choose the folder to empty first."); return; }
+    try { localStorage.setItem("rehFolder", $("rehFolder").value.trim()); } catch (e) {}
+    start("/api/tool/rehome", { folder: $("rehFolder").value.trim(), clean: getChips("clean") });
+  }
+  if (t === "srt") {
+    try { localStorage.setItem("srtSub", $("srtSub").value); } catch (e) {}
+    start("/api/tool/sort", { sources: getChips("sources"), base: $("srtBase").value, subfolder: $("srtSub").value });
+  }
+  if (t === "ver") start("/api/tool/verify", {});
+});
+$("rehFolder").value = localStorage.getItem("rehFolder") || "";
+if (localStorage.getItem("srtSub") !== null) $("srtSub").value = localStorage.getItem("srtSub");
+$("rescanBtn").onclick = () => start("/api/scan", {});
+
+// ---------- Results ----------
+const box = (id, html) => { $(id).innerHTML = html; $(id).classList.add("show"); $(id).scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+const reportLink = (name) => `<a class="btn" href="/report/${name}?t=${Date.now()}" target="_blank" rel="noopener">Open the full report</a>`;
+const updateHint = `<p class="muted">Then press <b>Update the photo list</b> (top right) so the gallery catches up.</p>`;
+
+function showResult(res) {
+  const s = res.summary || {};
+  if (res.tool === "duplicates" && res.stage === "checked") {
+    const totalBytes = s.safe.reduce((a, f) => a + f.bytes, 0) + s.clean_bytes;
+    let h = `<p class="big">Checked <b>${n(s.files)}</b> files in ${esc(s.scope)}.</p>`;
+    if (!s.safe.length && !s.clean) { box("dupResult", h + `<p class="good">No duplicates to remove.</p>` + partialHtml(s) + reportLink("duplicates")); return; }
+    if (s.safe.length) {
+      h += `<p><b>Folders safe to delete</b>: every photo in them is kept somewhere at least as well organised.</p><table><tr><th></th><th>Folder</th><th class="n">Files</th><th class="n">Size</th></tr>` +
+        s.safe.map((f) => `<tr><td><input type="checkbox" class="dupFolder" value="${esc(f.id)}" checked></td><td>${esc(f.path)}</td><td class="n">${n(f.files)}</td><td class="n">${size(f.bytes)}</td></tr>`).join("") + `</table>`;
+    }
+    if (s.clean) h += `<p><label><input type="checkbox" id="dupFiles" checked> <b>${n(s.clean)} duplicate files</b> (${size(s.clean_bytes)}) in ${esc(s.cleaned.join(", "))} that are already filed elsewhere</label></p>`;
+    if (s.held.length) h += `<p class="muted">Kept on purpose (they hold the copies): ${s.held.map(esc).join("; ")}</p>`;
+    h += partialHtml(s);
+    h += `<div class="actions">${reportLink("duplicates")}<button class="danger" id="dupGo">Move to the recycle bin…</button></div>`;
+    box("dupResult", h);
+    $("dupGo").onclick = async () => {
+      const folders = [...document.querySelectorAll(".dupFolder:checked")].map((c) => c.value);
+      const files = $("dupFiles") ? $("dupFiles").checked : false;
+      if (!folders.length && !files) { alert("Nothing is ticked."); return; }
+      const nf = files ? s.clean : 0;
+      const ok = await confirmBox("Move duplicates to the recycle bin?",
+        `<p>${n(folders.length)} folder${folders.length === 1 ? "" : "s"} and ${n(nf)} file${nf === 1 ? "" : "s"} will go to the OneDrive recycle bin.
+         Every photo in them is kept elsewhere.</p><p class="muted">You can restore anything from the recycle bin for about 30 days (sooner if it gets very full).</p>`,
+        "Yes, move them to the recycle bin");
+      if (ok) start("/api/tool/duplicates/delete", { folders, files });
+    };
+  }
+  if (res.tool === "duplicates" && res.stage === "deleted") {
+    box("dupResult", `<p class="big ${s.failed ? "bad" : "good"}">${n(s.done)} moved to the recycle bin${s.failed ? `, ${n(s.failed)} failed` : ""}.</p>` +
+      (s.stopped ? `<p class="bad">The connection to OneDrive dropped part-way. Nothing is half-done: check again and carry on.</p>` : "") +
+      `<p class="muted">A list of everything removed is in ${esc(s.log)}.</p>` + updateHint);
+  }
+  if (res.tool === "rehome" && res.stage === "checked") {
+    let h = `<p class="big"><b>${n(s.moves)}</b> of ${n(s.total)} files in ${esc(s.sources.join(", "))} aren't filed anywhere else.</p>`;
+    if (!s.moves) { box("rehResult", h + `<p class="good">Nothing to move: step 1 should now show this folder as safe to delete.</p>`); return; }
+    h += `<p>They'd move into ${n(s.destinations)} folder${s.destinations === 1 ? "" : "s"} (${size(s.bytes)}). Check where in the report before going ahead.</p>` +
+      `<div class="actions">${reportLink("rehome")}<button class="primary" id="rehGo">Move ${n(s.moves)} photos…</button></div>`;
+    box("rehResult", h);
+    $("rehGo").onclick = async () => {
+      const ok = await confirmBox(`Move ${n(s.moves)} photos?`, `<p>They'll move out of ${esc(s.sources.join(", "))} into the folders shown in the report. Nothing is changed or deleted.</p>`, "Yes, move them", false);
+      if (ok) start("/api/tool/rehome/move", {});
+    };
+  }
+  if ((res.tool === "rehome" || res.tool === "sort") && res.stage === "moved") {
+    const id = res.tool === "rehome" ? "rehResult" : "srtResult";
+    box(id, `<p class="big ${s.failed ? "bad" : "good"}">${n(s.done)} moved${s.failed ? `, ${n(s.failed)} failed (run it again to retry)` : ""}.</p>` +
+      `<p class="muted">A log of every move is in ${esc(s.log)}.</p>` +
+      (res.tool === "rehome" ? `<p>Next: run step 1 again; the emptied folder should show as safe to delete.</p>` : "") + updateHint);
+  }
+  if (res.tool === "sort" && res.stage === "checked") {
+    let h = `<p class="big"><b>${n(s.moves)}</b> files (${size(s.bytes)}) from ${esc(s.sources.join(" and "))} would move into year folders under ${esc(s.base)}.</p>`;
+    if (!s.moves) { box("srtResult", h + `<p class="good">Nothing to sort.</p>`); return; }
+    h += `<p>${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
+      `<p class="muted">Year found from: ${Object.entries(s.how).map(([k, c]) => `${esc(k)} ${n(c)}`).join(" · ")}.` +
+      (s.years.Undated ? ` ${n(s.years.Undated)} had no date at all and would go to an "Undated" folder.` : "") + `</p>` +
+      `<div class="actions">${reportLink("sort")}<button class="primary" id="srtGo">Move ${n(s.moves)} files…</button></div>`;
+    box("srtResult", h);
+    $("srtGo").onclick = async () => {
+      const ok = await confirmBox(`Sort ${n(s.moves)} files into year folders?`, `<p>They'll move into the year folders shown in the report. Nothing is changed or deleted.</p>`, "Yes, sort them", false);
+      if (ok) start("/api/tool/sort/move", {});
+    };
+  }
+  if (res.tool === "verify") {
+    let h = s.all_good ? `<p class="big good">All good: all ${n(s.checked)} turned photos are confirmed in OneDrive, and nothing is waiting.</p>`
+      : `<p class="big">${n(s.ok)} of ${n(s.checked)} turned photos confirmed in OneDrive.</p>`;
+    if (s.wrong.length) h += `<p class="bad">${n(s.wrong.length)} don't match:</p><table>` + s.wrong.slice(0, 30).map((w) => `<tr><td>${esc(w.path)}</td><td>expected ${esc(w.expected)}, found ${esc(w.found)}</td></tr>`).join("") + `</table>`;
+    if (s.pending) h += `<p>${n(s.pending)} still waiting to be turned: ${Object.entries(s.pending_by_year).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")} — apply those years on the <a href="/">Turn &amp; hide</a> page.</p>`;
+    if (s.notes.length) h += `<p class="muted">${s.notes.map(([note, c]) => `${n(c)} × ${esc(note)}`).join("<br>")}</p>`;
+    box("verResult", h);
+  }
+}
+function partialHtml(s) {
+  if (!s.partial || !s.partial.length) return "";
+  return `<p class="muted">Mostly duplicated (move the remaining photos first, e.g. with step 2): ` +
+    s.partial.map((p) => `${esc(p.path)} (${n(p.unique)} not filed elsewhere)`).join("; ") + `</p>`;
+}
+
+// ---------- Progress and status ----------
+async function refreshStatus() {
+  status = await api("/api/status");
+  busy = !!status.job;
+  $("who").textContent = status.signed_in ? "Signed in to OneDrive" : "Not signed in — sign in on the Turn & hide page";
+  document.querySelectorAll("[data-run], #rescanBtn, #dupGo, #rehGo, #srtGo").forEach((b) => b.disabled = busy || !status.signed_in);
+
+  const p = $("progress");
+  if (busy) {
+    p.className = "progress show";
+    $("progName").textContent = status.job === "scan" ? "Updating the photo list" : status.job === "apply" ? "Applying changes" : status.job;
+    $("progMsg").textContent = "— " + status.message;
+    let done = status.done, total = status.total;
+    if (done == null) {
+      const m = /([\d,]+) of ([\d,]+)/.exec(status.message || "");
+      if (m) { done = +m[1].replace(/,/g, ""); total = +m[2].replace(/,/g, ""); }
+    }
+    if (total) {
+      $("track").className = "track"; $("fill").style.width = Math.min(100, 100 * done / total).toFixed(1) + "%";
+      $("progPct").textContent = Math.floor(100 * done / total) + "%";
+    } else { $("track").className = "track busy"; $("fill").style.width = ""; $("progPct").textContent = ""; }
+  } else if (status.error) {
+    p.className = "progress show error"; $("progName").textContent = "That didn't work:"; $("progMsg").textContent = status.error;
+    $("track").className = "track"; $("fill").style.width = "0"; $("progPct").textContent = "";
+  } else p.className = "progress";
+
+  const res = status.result;
+  if (!busy && res && res.tool) {
+    const key = JSON.stringify([res.tool, res.stage, res.summary && (res.summary.log || res.summary.files || res.summary.moves || res.summary.checked)]);
+    if (key !== lastResultKey) { lastResultKey = key; showResult(res); }
+  }
+  clearTimeout(polling);
+  polling = setTimeout(refreshStatus, busy ? 1000 : 6000);
+}
+
+refreshStatus().then(loadFolders);
+</script>
+</body>
+</html>
