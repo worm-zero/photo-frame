@@ -18,11 +18,14 @@ the photo frame.
 
 **What Apply does**
 
-- **Turned photos:** only each photo's *rotation tag* is changed (EXIF "Orientation", plus
-  the matching XMP tag if there is one). The picture itself isn't recompressed, and the date
-  taken, camera details and so on are kept. The file is uploaded back over itself.
-- **Safety copies:** OneDrive keeps the previous version (right-click → Version history),
-  and a copy of every original is also kept in `data\backups`.
+- **Turned photos:** only the two bytes holding each photo's *rotation tag* are changed (EXIF
+  "Orientation", plus the matching XMP tag if there is one). The picture itself isn't
+  recompressed, and the date taken, camera details and location are kept exactly. A photo whose
+  details can't be edited that safely is skipped, not risked. The file is uploaded back over
+  itself and keeps its file dates.
+- **Safety copies:** OneDrive keeps earlier versions (right-click → Version history), but only
+  for about 30 days. The first copy of every photo the tool changes is also kept on this
+  computer in `data\backups`; after 30 days that is the only copy of the original.
 - **Hidden photos:** the list is saved to OneDrive as `Photo Frame\hidden.txt`. Photo Frame
   reads it and leaves those photos out. Nothing is deleted.
 - **Limits:** only JPEG photos can be turned this way. HEIC and RAW (e.g. Nikon .NEF) files
@@ -81,4 +84,7 @@ To use it again later, double-click `run.bat`. Close its black window to stop th
 - **Confidence thresholds:** suggestions are only applied when the AI is at least 80% sure
   (rotation) or 60% sure ("not interesting"). Hover over a photo to see what it thought.
 - **Your data:** the `data` folder holds your sign-in, the previews, your choices and the
-  backups. Delete it to start completely afresh.
+  backups of your original photos. **Don't delete it**, or the `data\backups` folder inside it:
+  after 30 days those backups are the only copies of the originals. To start the review afresh,
+  delete just `data\review.db`. The sign-in (`data\token.json`) gives access to your OneDrive,
+  so don't copy the `data` folder to other people.

@@ -41,7 +41,7 @@ REPORT = os.path.join(DATA, "rehome.html")
 PLAN_CSV = os.path.join(DATA, "rehome-plan.csv")
 
 
-def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
+def plan(root_id, pics_id, folders, items, source_term, clean_terms=(), base=None):
     source_term = source_term.lower().strip("/")
     clean_terms = [c.lower().strip("/") for c in clean_terms if c.strip()]
     chain_cache, path_cache = {}, {}
@@ -154,8 +154,24 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
     year_parents = Counter(folders[f][1] for f in folders if in_pictures(f) and re.fullmatch(r"(19|20)\d\d", folders[f][0]))
     # Prefer the year folders that sit above the folder being emptied (e.g. Helen's Photos
     # for a folder inside Helen's Photos); otherwise the place with the most year folders.
-    near = [c for c, _ in year_parents.most_common() if any(c in chain_of(r) for r in src_roots)]
-    year_base = path_of(near[0]) if near else (path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id))
+    pp = path_of(pics_id)
+    if base:
+        b = base.strip("/")
+        b = b if under(b, pp) else f"{pp}/{b}"
+        match = [f for f in folders if path_of(f).lower() == b.lower()]
+        if not match:
+            raise Refusal(f'Couldn\'t find the folder "{b}". Check the spelling, or pick one from the list.')
+        year_base = path_of(match[0])
+    else:
+        near = [c for c, _ in year_parents.most_common() if any(c in chain_of(r) for r in src_roots)]
+        if near:
+            year_base = path_of(near[0])
+        elif len(year_parents) > 1:
+            # Andy's and Helen's photos both have year folders: don't guess whose to use.
+            raise Refusal("Choose whose year folders the photos should go into (for example Andy's Photos or "
+                          "Helen's Photos) in the \"File into\" box.")
+        else:
+            year_base = path_of(next(iter(year_parents))) if year_parents else pp
 
     def destination(d, idx):
         if d in home:

@@ -85,6 +85,8 @@ def parallel(items, work, workers=WORKERS):
                 except CONNECTION_ERRORS:
                     stopped = True
                     break
+                except NotSignedIn:
+                    raise  # signed out part-way: stop the whole job (nothing queued runs)
                 except Exception as e:  # noqa: BLE001 - a problem with this item only
                     yield futures[fut], None, e
                     continue

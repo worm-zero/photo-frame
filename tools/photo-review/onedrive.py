@@ -110,20 +110,22 @@ class OneDrive:
     # ---- Graph ----
 
     def request(self, method: str, url: str, headers=None, **kw) -> requests.Response:
-        """A Graph call, retrying on throttling, server errors and expired tokens."""
+        """A Graph call, retrying on throttling, server errors and expired tokens. Raises
+        requests.ConnectionError if OneDrive couldn't be reached at all for about five minutes."""
         if not url.startswith("http"):
             url = GRAPH + url
         force = False
-        r = None
+        r, last_error = None, None
         for attempt in range(10):
             try:
                 # Getting a fresh sign-in token can hit a dropped connection too.
                 h = dict(headers or {})
                 h["Authorization"] = "Bearer " + self.token(force)
                 force = False
-                r = self.s.request(method, url, headers=h, timeout=180, **kw)
-            except requests.RequestException:
+                r, last_error = self.s.request(method, url, headers=h, timeout=180, **kw), None
+            except requests.RequestException as e:
                 # Wi-Fi blips, sleep and so on: keep trying for about five minutes.
+                last_error = e
                 time.sleep(min(5 * (attempt + 1), 60))
                 continue
             if r.status_code == 401:
@@ -134,7 +136,7 @@ class OneDrive:
                 time.sleep(min(int(wait) if wait and wait.isdigit() else 5 * (attempt + 1), 120))
                 continue
             return r
-        if r is None:
+        if r is None or last_error is not None:
             raise requests.ConnectionError(f"Couldn't reach OneDrive for five minutes ({url})")
         return r
 
@@ -149,8 +151,10 @@ class OneDrive:
         r.raise_for_status()
         return r.content
 
-    def replace_content(self, item_id: str, data: bytes) -> dict:
-        """Replaces a file's contents in place, keeping the same item (and OneDrive's version history)."""
+    def replace_content(self, item_id: str, data: bytes, file_info: dict | None = None) -> dict:
+        """Replaces a file's contents in place, keeping the same item (and OneDrive's version
+        history). file_info (createdDateTime / lastModifiedDateTime) is kept for big files in
+        the same step; for small ones the caller puts the dates back afterwards."""
         if len(data) < 4 * 1024 * 1024:
             r = self.request(
                 "PUT",
@@ -161,27 +165,44 @@ class OneDrive:
             r.raise_for_status()
             return r.json()
 
-        session = self.request(
-            "POST",
-            f"/me/drive/items/{q(item_id)}/createUploadSession",
-            json={"item": {"@microsoft.graph.conflictBehavior": "replace"}},
-        )
+        item = {"@microsoft.graph.conflictBehavior": "replace"}
+        dates = {k: v for k, v in (file_info or {}).items() if k in ("createdDateTime", "lastModifiedDateTime") and v}
+        if dates:
+            item["fileSystemInfo"] = dates
+        session = self.request("POST", f"/me/drive/items/{q(item_id)}/createUploadSession", json={"item": item})
         session.raise_for_status()
         upload_url = session.json()["uploadUrl"]
         chunk = 320 * 1024 * 10  # must be a multiple of 320 KiB
-        pos, total, r = 0, len(data), None
+        pos, total, r, tries = 0, len(data), None, 0
         while pos < total:
             end = min(pos + chunk, total)
-            # The upload URL is pre-authorised: no sign-in header.
-            r = self.s.put(
-                upload_url,
-                data=data[pos:end],
-                headers={"Content-Range": f"bytes {pos}-{end - 1}/{total}", "Content-Length": str(end - pos)},
-                timeout=300,
-            )
-            if r.status_code not in (200, 201, 202):
-                r.raise_for_status()
-            pos = end
+            try:
+                # The upload URL is pre-authorised: no sign-in header.
+                r = self.s.put(upload_url, data=data[pos:end], timeout=300,
+                               headers={"Content-Range": f"bytes {pos}-{end - 1}/{total}", "Content-Length": str(end - pos)})
+                if r.status_code in (200, 201):
+                    return r.json()
+                if r.status_code == 202:
+                    nxt = (r.json().get("nextExpectedRanges") or [f"{end}-"])[0]
+                    pos, tries = int(nxt.split("-")[0]), 0
+                    continue
+                if r.status_code not in (500, 502, 503, 504):
+                    r.raise_for_status()
+            except (requests.ConnectionError, requests.Timeout):
+                pass
+            # A blip: ask the session where it got to, and carry on from there.
+            tries += 1
+            if tries > 8:
+                raise requests.ConnectionError("Couldn't finish uploading to OneDrive")
+            time.sleep(min(5 * tries, 60))
+            try:
+                status = self.s.get(upload_url, timeout=60)
+                if status.status_code == 200:
+                    nxt = (status.json().get("nextExpectedRanges") or [])
+                    if nxt:
+                        pos = int(nxt[0].split("-")[0])
+            except requests.RequestException:
+                pass
         return r.json() if r is not None else {}
 
     def write_text(self, folder: str, name: str, text: str):

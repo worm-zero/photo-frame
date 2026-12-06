@@ -397,17 +397,18 @@ def api_tool_duplicates_delete():
 def api_tool_rehome():
     body = request.get_json(silent=True) or {}
     folder, clean = (body.get("folder") or "").strip(), _clean_list(body.get("clean"))
+    base = (body.get("base") or "").strip() or None
     if not folder:
         return jsonify(error="Choose the folder to empty first."), 400
 
     def work(progress):
         root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
         progress("Working out where each photo should go…")
-        p = rehome.plan(root_id, pics_id, folders, items, folder, clean)
+        p = rehome.plan(root_id, pics_id, folders, items, folder, clean, base)
         if p is None:
             raise duplicates.Refusal(f'No folder in Pictures matches "{folder}". Check the spelling, or pick one from the list.')
         rehome.write_report(p)
-        tools_state["rehome"] = {"at": time.time(), "plan": p, "options": (folder, clean)}
+        tools_state["rehome"] = {"at": time.time(), "plan": p, "options": (folder, clean, base)}
         return {"tool": "rehome", "stage": "checked", "summary": {
             "moves": len(p["moves"]), "total": p["total"], "sources": p["sources"],
             "bytes": sum(m["size"] for m in p["moves"]), "destinations": len({m["to"] for m in p["moves"]})}}
@@ -423,9 +424,9 @@ def api_tool_rehome_move():
 
     def work(progress):
         # Plan again just before moving, and only carry out moves that are still the same.
-        folder, clean = state["options"]
+        folder, clean, base = state["options"]
         root_id, pics_id, folders, items = duplicates.list_drive(od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
-        fresh = rehome.plan(root_id, pics_id, folders, items, folder, clean) or {"moves": []}
+        fresh = rehome.plan(root_id, pics_id, folders, items, folder, clean, base) or {"moves": []}
         approved = {(m["id"], m["to"].lower()) for m in state["plan"]["moves"]}
         go = [m for m in fresh["moves"] if (m["id"], m["to"].lower()) in approved]
         r = rehome.move_files(od, root_id, folders, go, progress)

@@ -125,6 +125,11 @@
       <input type="text" id="rehFolder" list="folderList" placeholder="e.g. Pictures/Zenfolio_Mirror">
       <div class="hint">Copies in the "Clear out file by file" folders from step 1 don't count as filed.</div>
     </div>
+    <div class="field">
+      <label for="rehBase">File into the year folders of</label>
+      <input type="text" id="rehBase" list="baseList" placeholder="leave empty to use the folder's own person, if it has one">
+      <div class="hint">Needed when the folder isn't inside Andy's or Helen's photos, e.g. an old mirror.</div>
+    </div>
     <div class="actions"><button class="primary" data-run="reh">Plan the moves</button></div>
     <div class="result" id="rehResult"></div>
   </section>
@@ -256,7 +261,7 @@ document.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => {
   if (t === "reh") {
     if (!$("rehFolder").value.trim()) { alert("Type or choose the folder to empty first."); return; }
     try { localStorage.setItem("rehFolder", $("rehFolder").value.trim()); } catch (e) {}
-    start("/api/tool/rehome", { folder: $("rehFolder").value.trim(), clean: getChips("clean") });
+    start("/api/tool/rehome", { folder: $("rehFolder").value.trim(), clean: getChips("clean"), base: $("rehBase").value.trim() });
   }
   if (t === "srt") {
     try { localStorage.setItem("srtSub", $("srtSub").value); } catch (e) {}
@@ -358,22 +363,26 @@ function showResult(res) {
         `OneDrive kept the originals, so this can be put right.</p>` +
         (s.damaged_examples.length ? `<p class="muted">For example: ${s.damaged_examples.slice(0, 5).map(esc).join("; ")}</p>` : "") +
         `<div class="actions"><button class="primary" id="repGo">Repair ${n(bad)} photo${bad === 1 ? "" : "s"}…</button></div>`;
-    } else if (d.checked) {
-      h += `<p class="good">All ${n(d.checked)} changed photos still have all their details.</p>`;
+    } else if (d.checked && !d.unchecked) {
+      h += `<p class="good">All the changed photos that could be compared still have all their details.</p>`;
     }
-    if (d.unchecked) h += `<p class="muted">${n(d.unchecked)} couldn't be compared this time; run the check again later.</p>`;
+    if (d.unchecked) h += `<p class="bad">${n(d.unchecked)} couldn't be compared this time, so the check isn't complete. Run it again later.</p>`;
+    if (d.no_copy) h += `<p class="muted">${n(d.no_copy)} have no earlier copy left to compare with (OneDrive keeps old versions for about 30 days).</p>`;
+    if (d.gone) h += `<p class="muted">${n(d.gone)} are no longer in OneDrive (moved or deleted). Press <b>Update the photo list</b> to tidy that up.</p>`;
     box("verResult", h);
     if ($("repGo")) $("repGo").onclick = async () => {
       const ok = await confirmBox(`Repair ${n(bad)} photos?`,
-        `<p>Each photo's original is taken from OneDrive's version history and turned again the safe way, so its details come back and it shows the way you chose.</p>` +
-        `<p class="muted">Any photo that has been edited since is left alone.</p>`, "Yes, repair them", false);
+        `<p>Each photo's earlier copy (from OneDrive's version history, or the copy saved on this computer) is put back and turned again the safe way, so its details return and it shows the way you chose.</p>` +
+        `<p class="muted">A photo whose picture has been edited since is left alone. If you corrected a photo's date or other details in another program since, Repair puts back the earlier details.</p>`, "Yes, repair them", false);
       if (ok) start("/api/tool/repair", {});
     };
   }
   if (res.tool === "repair") {
     box("verResult", `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} photo${s.done === 1 ? "" : "s"} repaired.</p>` +
       (s.changed ? `<p class="muted">${n(s.changed)} had been edited since, so they were left alone.</p>` : "") +
-      (s.cant_turn ? `<p class="muted">${n(s.cant_turn)} couldn't be turned safely and were left as they are.</p>` : "") +
+      (s.mismatch ? `<p class="muted">${n(s.mismatch)} were left alone because the earlier copy didn't match what was expected, so repairing could have turned them the wrong way.</p>` : "") +
+      (s.cant_turn ? `<p>${n(s.cant_turn)} had their details put back but couldn't be turned safely: turn those in the Photos app (they're listed as needing a turn).</p>` : "") +
+      (s.gone ? `<p class="muted">${n(s.gone)} are no longer in OneDrive.</p>` : "") +
       (s.failed ? `<p class="bad">${n(s.failed)} couldn't be repaired this time; run the check again and repair again.</p>` : "") +
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either repaired completely or not touched. Run the check again to carry on.</p>` : "") +
       `<p class="muted">Run the check again to confirm.</p>`);

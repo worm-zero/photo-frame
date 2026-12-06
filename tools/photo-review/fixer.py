@@ -17,7 +17,7 @@ import piexif
 import requests
 from PIL import Image, ImageOps
 
-from onedrive import OneDrive, q
+from onedrive import NotSignedIn, OneDrive, q
 
 CONNECTION_ERRORS = (requests.ConnectionError, requests.Timeout)
 
@@ -94,7 +94,7 @@ def write_preview(data: bytes, path: str):
 def reset_photo(od: OneDrive, store, photo_id: str, original: bytes, old_value, preview_path: str, info=None):
     """Clears a corrupt tag (writes "upright") and queues the photo for a fresh AI look."""
     updated, _, _ = retag_jpeg(original, 0, force_tag=1)
-    od.replace_content(photo_id, updated)
+    od.replace_content(photo_id, updated, info)
     if info:
         keep_file_dates(od, photo_id, info)
     write_preview(updated, preview_path)
@@ -258,12 +258,11 @@ def save_backup(backup_dir: str, item_id: str, name: str, data: bytes):
     os.replace(tmp, path)
 
 
-UPLOADING = "Uploading: tag "
+UPLOADING = "Uploading:"  # note saved just before an upload: "Uploading: rot 90 tag 6"
 
 
 def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str:
     """Turns one photo. Returns "fixed", "skipped", "failed" or "reset"."""
-    extra = (p["rot"] - p["applied_rot"]) % 360
     name = p["name"]
     if not name.lower().endswith((".jpg", ".jpeg")):
         store.mark_failed(p["id"], "Skipped: only JPEG photos can be turned this way")
@@ -271,14 +270,18 @@ def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str
     try:
         info = od.get_json(f"/me/drive/items/{q(p['id'])}?$select=fileSystemInfo").get("fileSystemInfo") or {}
         original = od.download(f"/me/drive/items/{q(p['id'])}/content")
-        note = p.get("apply_note") or ""
-        if note.startswith(UPLOADING):
-            # The last attempt was cut off after it started uploading. If the upload did go
-            # through, the photo already has the new tag: record that rather than turn it again.
+        applied = p["applied_rot"]
+        m = re.search(r"rot (\d+) tag (\d+)", p.get("apply_note") or "") if (p.get("apply_note") or "").startswith(UPLOADING) else None
+        if m:
+            # The last attempt was cut off during its upload. If the upload did go through, the
+            # photo already has that turn: record it, then only add whatever is still needed.
             _, slot = _orientation_slot(original)
-            if slot and str(slot[2]) == note[len(UPLOADING):].split()[0]:
-                store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag → {slot[2]})")
-                return "fixed"
+            if slot and slot[2] == int(m.group(2)):
+                applied = int(m.group(1))
+                store.mark_applied(p["id"], applied, f"Turned (tag → {slot[2]})")
+        extra = (p["rot"] - applied) % 360
+        if extra == 0:
+            return "fixed"
         save_backup(backup_dir, p["id"], name, original)
         try:
             updated, old_tag, new_tag = retag_jpeg(original, extra)
@@ -286,11 +289,13 @@ def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str
             # Put the photo back to its plain, untagged orientation and let the AI look again.
             reset_photo(od, store, p["id"], original, e.value, preview_path(p["id"]), info)
             return "reset"
-        store.mark_failed(p["id"], f"{UPLOADING}{new_tag}")
-        od.replace_content(p["id"], updated)
+        store.mark_failed(p["id"], f"{UPLOADING} rot {p['rot']} tag {new_tag}")
+        od.replace_content(p["id"], updated, info)
         store.mark_applied(p["id"], p["rot"], f"Turned {extra}° (tag {old_tag} → {new_tag})")
         keep_file_dates(od, p["id"], info)
         return "fixed"
+    except NotSignedIn:
+        raise
     except CONNECTION_ERRORS as e:
         raise ConnectionLost(str(e)) from None
     except requests.HTTPError as e:
@@ -310,9 +315,14 @@ HEAD = "bytes=0-262143"  # the start of a file, where a photo's details live
 
 
 def _head(od: OneDrive, url: str) -> bytes:
-    r = od.request("GET", url, headers={"Range": HEAD}, allow_redirects=True)
-    r.raise_for_status()
-    return r.content
+    """The start of a file. If OneDrive won't send just the start, fetch the whole file."""
+    try:
+        r = od.request("GET", url, headers={"Range": HEAD}, allow_redirects=True)
+        if r.status_code in (200, 206) and r.content:
+            return r.content
+    except requests.HTTPError:
+        pass
+    return od.download(url)
 
 
 def _picture_data(data: bytes) -> bytes:
@@ -325,18 +335,22 @@ def _picture_data(data: bytes) -> bytes:
     return data
 
 
-def _original_source(od: OneDrive, item_id: str, backup_dir: str):
-    """Where to get this photo as it was before the tool first changed it: the oldest version
-    in OneDrive's version history, or else the first copy saved on this computer."""
+def _sources(od: OneDrive, item_id: str, backup_dir: str) -> list:
+    """Earlier copies of a photo to compare with: the oldest version OneDrive still keeps
+    (it keeps them for about 30 days) and the first copy saved on this computer."""
+    out = []
     try:
         versions = od.get_json(f"/me/drive/items/{q(item_id)}/versions").get("value") or []
     except requests.HTTPError:
         versions = []
     if len(versions) >= 2:
-        oldest = min(versions, key=lambda v: v.get("lastModifiedDateTime") or "")
-        return {"version": oldest["id"], "date": oldest.get("lastModifiedDateTime")}
+        # Listed newest first; the first is the file as it is now, so take the last.
+        oldest = versions[-1]
+        out.append({"version": oldest["id"]})
     backup, _ = backup_path(backup_dir, item_id, "x")
-    return {"backup": backup} if backup else None
+    if backup:
+        out.append({"backup": backup})
+    return out
 
 
 def _original_bytes(od: OneDrive, item_id: str, src: dict, head_only=False) -> bytes:
@@ -352,7 +366,7 @@ def _damage(before: bytes, after: bytes) -> str:
     or changed, "" if all is well. Rotation is ignored, as that was meant to change."""
     try:
         b = _details(before)
-    except Exception:  # noqa: BLE001 - the original itself can't be read: nothing to compare
+    except Exception:  # noqa: BLE001 - this copy can't be read: nothing to compare
         return ""
     try:
         a = _details(after)
@@ -366,9 +380,24 @@ def _damage(before: bytes, after: bytes) -> str:
     return "stripped"
 
 
+def _detail_count(data: bytes) -> int:
+    try:
+        return len(_details(data))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _old_tool_couldnt_read(data: bytes) -> bool:
+    try:
+        piexif.load(data)
+        return False
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
-    """Compares each photo the tool has changed with its original, and lists those that
-    lost details (an earlier version of the tool could do this)."""
+    """Compares each photo the tool has changed with every earlier copy available, and lists
+    those that lost details (an earlier version of the tool could do this)."""
     from duplicates import parallel  # here to avoid a circular import
 
     safe = lambda i: "".join(c if c.isalnum() else "_" for c in i)  # noqa: E731
@@ -378,20 +407,40 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
             or (r["apply_note"] or "").startswith(("Turned", "Corrupt", "Repaired", UPLOADING))]
 
     def check(r):
-        src = _original_source(od, r["id"], backup_dir)
-        if not src:
+        try:
+            after = _head(od, f"/me/drive/items/{q(r['id'])}/content")
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return "gone"
+            raise
+        sources = _sources(od, r["id"], backup_dir)
+        if not sources:
+            return "no copy"
+        worst, best_src, best_count = "", None, -1
+        for src in sources:
+            before = _original_bytes(od, r["id"], src, head_only=True)
+            kind = _damage(before, after)
+            if kind == "wiped" or (kind == "stripped" and worst == ""):
+                worst = kind
+            count = _detail_count(before)
+            if count > best_count:  # repair from whichever copy has the most details
+                best_src, best_count = src, count
+        if not worst:
             return None
-        before = _original_bytes(od, r["id"], src, head_only=True)
-        after = _head(od, f"/me/drive/items/{q(r['id'])}/content")
-        kind = _damage(before, after)
-        return {"id": r["id"], "path": f"{r['folder']}/{r['name']}", "kind": kind, "source": src} if kind else None
+        return {"id": r["id"], "path": f"{r['folder']}/{r['name']}", "kind": worst, "source": best_src}
 
-    found = {"wiped": [], "stripped": [], "unchecked": 0}
+    found = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0}
     for n, (r, res, err) in enumerate(parallel(rows, check), 1):
         if r is None:
             raise requests.ConnectionError("lost the connection while checking")
+        if isinstance(err, NotSignedIn):
+            raise err
         if err is not None:
             found["unchecked"] += 1
+        elif res == "gone":
+            found["gone"] += 1
+        elif res == "no copy":
+            found["no_copy"] += 1
         elif res:
             found[res["kind"]].append(res)
         progress(f"Comparing changed photos with their originals… {n:,} of {len(rows):,}", n, len(rows))
@@ -400,35 +449,56 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
 
 
 def repair(od: OneDrive, store, items: list, progress) -> dict:
-    """Puts each photo's original back and turns it again with the safe in-place edit, so its
-    details come back exactly. Only if the picture itself is still the same as the original
-    (so anything edited since is left alone). A few at a time."""
+    """Puts each photo's original details back and turns it the safe way. Before writing,
+    checks that the picture is unchanged and that the result shows the photo the same way
+    round as it does now (or as the earlier version of the tool meant it to), so a wrong
+    starting copy can never turn a photo twice. A few at a time."""
     from duplicates import parallel  # here to avoid a circular import
 
     def fix(it):
         row = store.query("SELECT applied_rot FROM photos WHERE id = ?", (it["id"],))
         rot = row[0]["applied_rot"] if row else 0
+        info = od.get_json(f"/me/drive/items/{q(it['id'])}?$select=fileSystemInfo").get("fileSystemInfo") or {}
         original = _original_bytes(od, it["id"], it["source"])
         current = od.download(f"/me/drive/items/{q(it['id'])}/content")
         if _picture_data(original) != _picture_data(current):
             return "changed"
+        _, cur_slot = _orientation_slot(current)
+        cur_tag = cur_slot[2] if cur_slot else None
         try:
-            fixed, old_tag, new_tag = retag_jpeg(original, rot)
-        except CorruptTag:
-            # Its tag was reset to upright before it was turned, so turn from upright.
-            fixed, old_tag, new_tag = retag_jpeg(original, 0, force_tag=DEG_TO_TAG[rot % 360])
-        od.replace_content(it["id"], fixed)
+            try:
+                fixed, old_tag, new_tag = retag_jpeg(original, rot)
+            except CorruptTag:
+                # Its tag was reset to upright before it was turned, so turn from upright.
+                fixed, old_tag, new_tag = retag_jpeg(original, 0, force_tag=DEG_TO_TAG[rot % 360])
+        except Unsupported:
+            # The details can be put back, but not turned safely: put the original back, so
+            # nothing is lost, and leave it for you to turn (e.g. in the Photos app).
+            od.replace_content(it["id"], original, info)
+            store.mark_applied(it["id"], 0, "Repaired: details put back, but it couldn't be turned safely - "
+                                            "turn it in the Photos app")
+            keep_file_dates(od, it["id"], info)
+            return "cant_turn"
+        # The result must show the photo the way round it shows now, unless this is the known
+        # fault of the old tool: when it couldn't read a photo's details it assumed the photo
+        # started upright, so it wrote the turn alone. Anything else means this starting copy
+        # isn't the original (e.g. history has moved on), so leave the photo alone.
+        old_tool_fault = _old_tool_couldnt_read(original) and cur_tag == DEG_TO_TAG[rot % 360]
+        if cur_tag is not None and cur_tag != new_tag and not old_tool_fault:
+            return "mismatch"
+        od.replace_content(it["id"], fixed, info)
         store.mark_applied(it["id"], rot, f"Repaired: details restored, turned {rot}° (tag {old_tag} → {new_tag})")
-        if it["source"].get("date"):
-            keep_file_dates(od, it["id"], {"lastModifiedDateTime": it["source"]["date"]})
+        keep_file_dates(od, it["id"], info)
         return "done"
 
-    counts = {"done": 0, "failed": 0, "changed": 0, "cant_turn": 0}
+    counts = {"done": 0, "failed": 0, "changed": 0, "mismatch": 0, "cant_turn": 0, "gone": 0}
     for n, (it, res, err) in enumerate(parallel(items, fix, workers=4), 1):
         if it is None:
             return {**counts, "stopped": True}
-        if isinstance(err, Unsupported):
-            counts["cant_turn"] += 1
+        if isinstance(err, NotSignedIn):
+            raise err
+        if isinstance(err, requests.HTTPError) and err.response is not None and err.response.status_code == 404:
+            counts["gone"] += 1
         elif err is not None:
             counts["failed"] += 1
         else:
@@ -456,6 +526,10 @@ def apply_all(od: OneDrive, store, backup_dir: str, progress, preview_path, work
                 for f in futures:
                     f.cancel()
                 break
+            except NotSignedIn:
+                for f in futures:
+                    f.cancel()
+                raise
             progress(f"Fixing rotations… {i:,} of {total:,} done", i, total)
     fixed, skipped, failed = counts["fixed"], counts["skipped"], counts["failed"]
 

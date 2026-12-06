@@ -124,7 +124,7 @@ class Store:
         return self.query(
             f"""
             SELECT * FROM (SELECT id, name, folder, year, size, applied_rot, apply_note, {EFFECTIVE} FROM photos)
-            WHERE rot != applied_rot
+            WHERE (rot != applied_rot OR apply_note LIKE 'Uploading:%')
               AND (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')
               AND (? IS NULL OR year = ?)
             ORDER BY folder, name

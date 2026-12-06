@@ -97,6 +97,18 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
         base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
     subfolder = (subfolder or "").strip("/")
 
+    # Never file one person's photos into another's library.
+    def library(path):
+        parts = path.split("/")
+        return parts[1].lower() if len(parts) > 1 else ""
+    libraries = {library(path_of(p)) for p in year_parents}
+    base_lib = library(base)
+    for f in src_folders:
+        lib = library(path_of(f))
+        if lib in libraries and lib != base_lib:
+            raise Refusal(f'"{path_of(f)}" belongs to {path_of(f).split("/")[1]}, but the photos would be filed into '
+                          f'{base}. Remove it from the folders to sort, or choose {path_of(f).split("/")[1]} as the destination.')
+
     def clean_area(fid):
         return any(folders[a][0].lower() in CLEAN for a in chain_of(fid))
 
