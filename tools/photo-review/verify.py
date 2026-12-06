@@ -12,8 +12,9 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import piexif
+import requests
 
-from fixer import _orientation_slot, find_damaged
+from fixer import _head, _orientation_slot, find_damaged
 from onedrive import OneDrive, q
 from store import Store
 
@@ -25,17 +26,18 @@ NOTE = re.compile(r"tag (?:(\d+) )?→ (\d+)")
 
 def read_tag(od: OneDrive, item_id: str):
     """The rotation tag of the file as it is in OneDrive now (reads only the file's start)."""
-    r = od.request("GET", f"/me/drive/items/{q(item_id)}/content", headers={"Range": "bytes=0-262143"},
-                   allow_redirects=True)
-    if r.status_code == 404:
-        return "gone"
-    r.raise_for_status()
-    has_exif, slot = _orientation_slot(r.content)
+    try:
+        data = _head(od, f"/me/drive/items/{q(item_id)}/content")
+    except requests.HTTPError as e:
+        if e.response is not None and e.response.status_code == 404:
+            return "gone"
+        raise
+    has_exif, slot = _orientation_slot(data)
     if slot:
         return slot[2]
     if not has_exif:
         return 1  # no EXIF at all: shows upright
-    exif = exif_block(r.content)
+    exif = exif_block(data)
     try:
         return piexif.load(exif)["0th"].get(piexif.ImageIFD.Orientation, 1)
     except Exception:  # noqa: BLE001

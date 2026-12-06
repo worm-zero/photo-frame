@@ -1,7 +1,8 @@
 """Diagnostic (read-only): shows, for one photo, every version OneDrive keeps and how its
 details compare with the file as it is now. Changes nothing.
 
-Run it from this folder:  .\\.venv\\Scripts\\python.exe diag_damage.py IMAG0022.jpg
+Run it from this folder:  .\\.venv\\Scripts\\python.exe diag_damage.py "2014/IMAG0022.jpg"
+(any end part of the photo's path; if several photos match, each is shown)
 """
 
 import json
@@ -40,7 +41,8 @@ def main():
             config.update(json.load(f))
     od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
     store = Store(os.path.join(DATA, "review.db"))
-    rows = store.query("SELECT id, name, folder, applied_rot, apply_note FROM photos WHERE name = ?", (name,))
+    rows = [r for r in store.query("SELECT id, name, folder, applied_rot, apply_note FROM photos")
+            if f"{r['folder']}/{r['name']}".lower().endswith(name.lower().replace("\\", "/"))]
     if not rows:
         print("No photo with that name in the tool's list.")
         return
@@ -61,17 +63,23 @@ def main():
         cur_det, cur_pic = summary("current file (full)", cur)
         head = fixer._head(od, f"/me/drive/items/{q(r['id'])}/content")
         summary("current file (start only, as the check reads it)", head)
-        for i in sorted({0, len(versions) - 1}) if versions else []:
+        for i in ([len(versions) - 1] if len(versions) >= 2 else []):  # the oldest; [0] is the file as it is now
             v = versions[i]
-            data = od.download(f"/me/drive/items/{q(r['id'])}/versions/{q(v['id'])}/content")
+            try:
+                data = od.download(f"/me/drive/items/{q(r['id'])}/versions/{q(v['id'])}/content")
+            except Exception as e:  # noqa: BLE001
+                print(f"  version [{i}] couldn't be fetched: {e}")
+                continue
             det, pic = summary(f"version [{i}] {v.get('id')} (full)", data)
             diff = {k: (det.get(k), cur_det.get(k)) for k in set(det) | set(cur_det) if det.get(k) != cur_det.get(k)}
             print(f"    same picture data as now: {pic == cur_pic}; details differing from now: {len(diff)}")
             for k, (a, b) in list(diff.items())[:8]:
                 print(f"      {k}: version={str(a)[:60]!r}  now={str(b)[:60]!r}")
-        print("  the check's verdict:", fixer._damage(
-            fixer._original_bytes(od, r["id"], fixer._sources(od, r["id"], os.path.join(DATA, "backups"))[0], head_only=True),
-            head) or "fine")
+        src = fixer._sources(od, r["id"], os.path.join(DATA, "backups"))
+        if src:
+            print("  the check's verdict:", fixer._damage(fixer._original_bytes(od, r["id"], src[0], head_only=True), head) or "fine")
+        else:
+            print("  the check's verdict: no earlier copy to compare with")
 
 
 if __name__ == "__main__":

@@ -329,11 +329,23 @@ def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str
 HEAD = "bytes=0-262143"  # the start of a file, where a photo's details live
 
 
+def _header_complete(data: bytes) -> bool:
+    """Whether data reaches the start of the picture itself, i.e. holds all the photo's details."""
+    pos, n = 2, len(data)
+    while pos + 4 <= n and data[pos] == 0xFF:
+        if data[pos + 1] == 0xDA:
+            return True
+        pos += 2 + int.from_bytes(data[pos + 2:pos + 4], "big")
+    return False
+
+
 def _head(od: OneDrive, url: str) -> bytes:
-    """The start of a file. If OneDrive won't send just the start, fetch the whole file."""
+    """Enough of the start of a file to hold all of a photo's details. Some cameras (HTC
+    phones, for one) put more than 256 KB in front of the picture, and some old versions
+    can't be fetched in part: in those cases the whole file is fetched instead."""
     try:
         r = od.request("GET", url, headers={"Range": HEAD}, allow_redirects=True)
-        if r.status_code in (200, 206) and r.content:
+        if r.status_code in (200, 206) and r.content and (r.status_code == 200 or _header_complete(r.content)):
             return r.content
     except requests.HTTPError:
         pass
