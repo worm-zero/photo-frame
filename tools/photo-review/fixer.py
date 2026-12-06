@@ -142,15 +142,27 @@ def _put_exif(data: bytes, exif_bytes: bytes) -> bytes:
     return data[:insert_at] + segment + data[insert_at:]
 
 
+def _comparable(v):
+    """A form of an EXIF value that compares reliably: fractions as (top, bottom), so a 0/0
+    some cameras store (which reads as "not a number", never equal to itself) still matches."""
+    if hasattr(v, "numerator") and hasattr(v, "denominator"):
+        return ("ratio", getattr(v, "_numerator", v.numerator), getattr(v, "_denominator", v.denominator))
+    if isinstance(v, float) and v != v:
+        return ("nan",)
+    if isinstance(v, (tuple, list)):
+        return tuple(_comparable(x) for x in v)
+    return v
+
+
 def _details(data: bytes) -> dict:
     """Every EXIF value a photo has (main, camera and location sections), except rotation."""
     with Image.open(io.BytesIO(data)) as im:
         ex = im.getexif()
         # Leave out rotation, and the pointers between sections (their positions change).
         skip = {0x0112, 0x8769, 0x8825, 0xA005}
-        out = {("0", k): v for k, v in ex.items() if k not in skip}
+        out = {("0", k): _comparable(v) for k, v in ex.items() if k not in skip}
         for ifd in (0x8769, 0x8825):
-            out.update({(hex(ifd), k): v for k, v in ex.get_ifd(ifd).items() if k not in skip})
+            out.update({(hex(ifd), k): _comparable(v) for k, v in ex.get_ifd(ifd).items() if k not in skip})
     return out
 
 
