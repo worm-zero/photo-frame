@@ -351,8 +351,11 @@ def _picture_data(data: bytes) -> bytes:
 
 
 def _sources(od: OneDrive, item_id: str, backup_dir: str) -> list:
-    """Earlier copies of a photo to compare with: the oldest version OneDrive still keeps
-    (it keeps them for about 30 days) and the first copy saved on this computer."""
+    """The earliest copy of a photo to compare with and repair from. The oldest version
+    OneDrive still keeps (for about 30 days) comes first: it's the file as first uploaded.
+    The copy saved on this computer is only used when there's no older version, because an
+    earlier version of this tool replaced that copy each time it turned a photo, so for
+    photos turned more than once it may not be the original."""
     out = []
     versions, url = [], f"/me/drive/items/{q(item_id)}/versions"
     try:
@@ -435,17 +438,8 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
         sources = _sources(od, r["id"], backup_dir)
         if not sources:
             return "no copy"
-        worst, best_src, best_count = "", None, -1
-        for src in sources:
-            before = _original_bytes(od, r["id"], src, head_only=True)
-            kind = _damage(before, after)
-            if kind == "wiped" or (kind == "stripped" and worst == ""):
-                worst = kind
-            count = _detail_count(before)
-            # Repair from whichever copy has the most details; on a tie, the copy on this
-            # computer, which was saved before the tool changed anything.
-            if count > best_count or (count == best_count and src.get("backup")):
-                best_src, best_count = src, count
+        best_src = sources[0]  # the oldest version if OneDrive still has one, else the saved copy
+        worst = _damage(_original_bytes(od, r["id"], best_src, head_only=True), after)
         if not worst:
             return "bare" if _detail_count(after) == 0 else None
         return {"id": r["id"], "path": f"{r['folder']}/{r['name']}", "kind": worst, "source": best_src}
