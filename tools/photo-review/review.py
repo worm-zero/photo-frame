@@ -20,6 +20,7 @@ import duplicates
 import fixer
 import rehome
 import scanner
+import organise
 import sort_by_year
 import verify
 from onedrive import NotSignedIn, OneDrive
@@ -280,7 +281,8 @@ def thumb(photo_id):
 
 tools_state = {}
 PLAN_LIFETIME = 30 * 60  # a plan older than this must be checked again before acting on it
-REPORTS = {"duplicates": duplicates.REPORT, "rehome": rehome.REPORT, "sort": sort_by_year.REPORT}
+REPORTS = {"duplicates": duplicates.REPORT, "rehome": rehome.REPORT, "sort": sort_by_year.REPORT,
+           "organise": organise.REPORT}
 
 
 def _clean_list(values):
@@ -491,6 +493,50 @@ def api_tool_sort_move():
         return {"tool": "sort", "stage": "moved", "summary": r}
 
     return jsonify(started=run_job("Sorting photos", work))
+
+
+@app.post("/api/tool/organise")
+def api_tool_organise():
+    body = request.get_json(silent=True) or {}
+    library = (body.get("library") or "").strip() or organise.DEFAULT_LIBRARY
+    phone = (body.get("phone") or "").strip()
+
+    def work(progress):
+        root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
+        progress("Working out the year of each folder and photo…")
+        p = organise.plan(root_id, pics_id, folders, items, library, phone)
+        organise.write_report(p)
+        tools_state["organise"] = {"at": time.time(), "plan": p, "options": (library, phone)}
+        return {"tool": "organise", "stage": "checked", "summary": organise.summary(p)}
+
+    return jsonify(started=run_job("Planning the organising", work))
+
+
+@app.post("/api/tool/organise/move")
+def api_tool_organise_move():
+    state = _fresh_plan("organise")
+    if not state:
+        return jsonify(error=STALE), 400
+
+    def work(progress):
+        library, phone = state["options"]
+        root_id, pics_id, folders, items = duplicates.list_drive(
+            od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
+        fresh = organise.plan(root_id, pics_id, folders, items, library, phone)
+        old = state["plan"]
+        # Only what you approved, and only if it would still go to the same place.
+        ok_folders = {(m["id"], m["to"].lower()) for m in old["folders"]}
+        ok_files = {(m["id"], m["to"].lower()) for m in old["moves"]}
+        go = dict(fresh)
+        go["folders"] = [m for m in fresh["folders"] if (m["id"], m["to"].lower()) in ok_folders]
+        go["moves"] = [m for m in fresh["moves"] if (m["id"], m["to"].lower()) in ok_files]
+        go["emptied"] = [f for f in fresh["emptied"] if f in set(old["emptied"])]
+        r = organise.carry_out(od, root_id, folders, go, progress)
+        r["skipped"] = (len(ok_folders) - len(go["folders"])) + (len(ok_files) - len(go["moves"]))
+        _changed()
+        return {"tool": "organise", "stage": "moved", "summary": r}
+
+    return jsonify(started=run_job("Organising by year", work))
 
 
 @app.post("/api/tool/verify")
