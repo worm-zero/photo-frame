@@ -84,7 +84,7 @@ def list_drive(od: OneDrive, everywhere: bool = False):
     pics = od.get_json("/me/drive/special/photos?$select=id,name")
     folders, files = {pics["id"]: (pics.get("name", "Pictures"), root["id"])}, []
     start = "/me/drive/root" if everywhere else f"/me/drive/items/{q(pics['id'])}"
-    url = start + "/delta?$select=id,name,file,folder,deleted,parentReference,size,photo"
+    url = start + "/delta?$select=id,name,file,folder,deleted,parentReference,size,photo,fileSystemInfo"
     seen = 0
     while url:
         page = od.get_json(url)
