@@ -44,6 +44,23 @@ od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
 store = Store(os.path.join(DATA, "review.db"))
 app = Flask(__name__, static_folder=None)
 
+
+@app.before_request
+def only_this_page():
+    """Accept requests only from this tool's own page. Without this, a web page open in
+    another tab could send commands to localhost (or reach it by a DNS trick)."""
+    host = (request.host or "").split(":")[0]
+    if host not in ("localhost", "127.0.0.1"):
+        abort(403)
+    if request.method == "POST":
+        origin = request.headers.get("Origin")
+        if origin and origin.split("//")[-1].split(":")[0] not in ("localhost", "127.0.0.1"):
+            abort(403)
+        # Browsers can only send JSON to another site after asking permission first, which
+        # this server never gives, so requiring JSON blocks forged requests from other pages.
+        if not (request.content_type or "").startswith("application/json"):
+            abort(415)
+
 # ---- Background jobs (one at a time) ----
 
 job = {"name": None, "message": "", "error": None, "result": None, "done": None, "total": None}
@@ -66,6 +83,8 @@ def run_job(name, fn):
             job["message"] = "Done"
         except NotSignedIn:
             job["error"] = "Not signed in to OneDrive. Sign in and try again."
+        except ValueError as e:  # a plain-English refusal from one of the tools
+            job["error"] = str(e)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             job["error"] = f"{type(e).__name__}: {e}"
@@ -279,7 +298,8 @@ def api_folders():
 def _summary_duplicates(result):
     return {
         "files": result["files"], "scope": result["scope"],
-        "safe": [{"id": s["id"], "path": s["path"], "files": s["files"], "bytes": s["bytes"]} for s in result["safe"]],
+        "safe": [{"id": s["id"], "path": s["path"], "files": s["files"], "bytes": s["bytes"],
+                  "kept": [p for p, _ in s["copies"][:2]]} for s in result["safe"]],
         "clean": len(result["clean"]), "clean_bytes": sum(c["size"] for c in result["clean"]),
         "cleaned": result["cleaned"], "held": [h["path"] for h in result["held"]],
         "partial": [{"path": p["path"], "unique": len(p["unique"]), "files": p["files"]} for p in result["partial"][:10]],
@@ -296,7 +316,8 @@ def api_tool_duplicates():
         progress("Comparing files…")
         result = duplicates.analyse(root_id, pics_id, folders, items, keep, clean, everywhere)
         duplicates.write_report(result, keep)
-        tools_state["duplicates"] = {"at": time.time(), "result": result}
+        tools_state["duplicates"] = {"at": time.time(), "result": result,
+                                     "options": {"keep": keep, "clean": clean, "everywhere": everywhere}}
         return {"tool": "duplicates", "stage": "checked", "summary": _summary_duplicates(result)}
 
     return jsonify(started=run_job("Finding duplicates", work))
@@ -313,7 +334,18 @@ def api_tool_duplicates_delete():
     clean = state["result"]["clean"] if body.get("files", True) else []
 
     def work(progress):
-        r = duplicates.delete_files(od, clean, progress, folders)
+        # Check again just before deleting, in case anything changed in OneDrive since the
+        # check (a kept copy moved or deleted elsewhere): only delete what is still safe.
+        o = state["options"]
+        root_id, pics_id, all_folders, items = duplicates.list_drive(od, o["everywhere"],
+                                                                     lambda m, *a: progress("Re-checking before deleting… " + m.split("… ")[-1]))
+        fresh = duplicates.analyse(root_id, pics_id, all_folders, items, o["keep"], o["clean"], o["everywhere"])
+        still_safe = {s["id"] for s in fresh["safe"]}
+        go_folders = [f for f in folders if f["id"] in still_safe]
+        go_files = [c for c in fresh["clean"] if c["id"] in {x["id"] for x in clean}] if clean else []
+        skipped = (len(folders) - len(go_folders)) + (len(clean) - len(go_files))
+        r = duplicates.delete_files(od, go_files, progress, go_folders)
+        r["skipped"] = skipped
         tools_state.pop("duplicates", None)
         return {"tool": "duplicates", "stage": "deleted", "summary": r}
 
@@ -330,7 +362,7 @@ def api_tool_rehome():
     def work(progress):
         root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
         progress("Working out where each photo should go…")
-        p = rehome.plan(root_id, pics_id, folders, items, folder.split("/", 1)[-1] if folder.lower().startswith("pictures/") else folder, clean)
+        p = rehome.plan(root_id, pics_id, folders, items, folder, clean)
         if p is None:
             raise ValueError(f'No folder in Pictures matches "{folder}".')
         rehome.write_report(p)

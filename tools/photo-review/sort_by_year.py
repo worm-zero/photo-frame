@@ -25,7 +25,7 @@ import sys
 import webbrowser
 from collections import Counter, defaultdict
 
-from duplicates import gb, is_junk, list_drive
+from duplicates import CLEAN, gb, is_junk, list_drive
 from onedrive import NotSignedIn, OneDrive
 from rehome import do_moves
 
@@ -69,18 +69,30 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
             path_cache[fid] = "/".join(folders[f][0] for f in reversed(chain_of(fid)) if f != root_id)
         return path_cache[fid]
 
+    pics_path = path_of(pics_id).lower()
     wanted = [s.lower().strip("/") for s in sources]
+    wanted = [w if w == pics_path or w.startswith(pics_path + "/") else f"{pics_path}/{w}" for w in wanted]
     src_folders = {f for f in folders if any(path_of(f).lower() == w or path_of(f).lower().startswith(w + "/")
                                              for w in wanted)}
     if not src_folders:
         return None
+    # Never sort a folder that is (or holds) filed year folders: that would undo your filing.
+    for f in src_folders:
+        names = [folders[a][0].lower() for a in chain_of(f)]
+        if f == pics_id or (re.fullmatch(r"(19|20)\d\d", folders[f][0]) and not any(n in CLEAN for n in names)):
+            root = next((r for r in chain_of(f) if r in src_folders and folders[r][1] not in src_folders), f)
+            raise ValueError(f'"{path_of(root)}" contains your filed year folders, so it can\'t be sorted. '
+                             "Choose only dumping folders such as Camera Roll.")
 
     year_parents = Counter(folders[f][1] for f in folders if pics_id in chain_of(f)
                            and re.fullmatch(r"(19|20)\d\d", folders[f][0]))
+    all_paths = {path_of(f).lower() for f in folders}
     if base:
         base = base.strip("/")
         if not base.lower().startswith(path_of(pics_id).lower() + "/") and base.lower() != path_of(pics_id).lower():
             base = f"{path_of(pics_id)}/{base}"
+        if base.lower() not in all_paths:
+            raise ValueError(f'Couldn\'t find the folder "{base}". Check the spelling, or pick one from the list.')
     else:
         base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
     subfolder = (subfolder or "").strip("/")
@@ -92,10 +104,12 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
         if parent not in folders:
             continue
         existing[path_of(parent).lower()].add(it.get("name", "").lower())
-        if parent not in src_folders or is_junk(it.get("name", "")):
+        if parent not in src_folders or "file" not in it or is_junk(it.get("name", "")):
             continue
         year, how = year_of(it)
         dest = f"{base}/{year or 'Undated'}" + (f"/{subfolder}" if subfolder else "")
+        if dest.lower() == path_of(parent).lower():
+            continue  # already in the right place
         moves.append({"id": it["id"], "name": it.get("name", ""), "from": path_of(parent), "to": dest,
                       "why": how, "size": it.get("size") or 0, "year": year or "Undated"})
 
@@ -167,7 +181,11 @@ def main():
     except NotSignedIn:
         print("Not signed in. Start the review tool with run.bat, sign in, then run this again.")
         sys.exit(1)
-    p = plan(root_id, pics_id, folders, items, args.sources or DEFAULT_SOURCES)
+    try:
+        p = plan(root_id, pics_id, folders, items, args.sources or DEFAULT_SOURCES)
+    except ValueError as e:
+        print(f"\r{e}".ljust(110))
+        sys.exit(1)
     if p is None:
         print("Couldn't find the folders to sort: " + ", ".join(args.sources or DEFAULT_SOURCES))
         sys.exit(1)

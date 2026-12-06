@@ -75,11 +75,28 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
             return 1
         return 2
 
-    sources = [f for f in folders if in_pictures(f) and source_term in path_of(f).lower()]
+    pics_path = path_of(pics_id).lower()
+    if "/" in source_term and not source_term.startswith(pics_path + "/"):
+        source_term = f"{pics_path}/{source_term}"
+    if "/" in source_term:
+        # A full path: that folder and what's inside it, nothing else that merely starts alike.
+        sources = [f for f in folders if in_pictures(f) and (path_of(f).lower() == source_term
+                                                              or path_of(f).lower().startswith(source_term + "/"))]
+    else:
+        sources = [f for f in folders if in_pictures(f) and source_term in path_of(f).lower()]
     if not sources:
         return None
     src_set = set(sources)
     src_roots = [f for f in sources if not any(a in src_set for a in chain_of(f)[1:])]
+    # Never empty Pictures itself or a folder that holds filed year folders.
+    for f in src_roots:
+        if f == pics_id:
+            raise ValueError("Pictures itself can't be emptied. Choose a folder inside it.")
+    for f in sources:
+        if re.fullmatch(r"(19|20)\d\d", folders[f][0]) and not any(n in CLEAN for n in names_of(f)):
+            root = next(r for r in src_roots if r in chain_of(f))
+            raise ValueError(f'"{path_of(root)}" contains your filed year folders (such as {folders[f][0]}), so it '
+                             "can't be emptied. Choose a temporary or mirror folder instead.")
 
     def in_source(fid):
         return fid in src_set
@@ -87,11 +104,15 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
     files = []
     for it in items:
         parent = (it.get("parentReference") or {}).get("id")
-        if parent not in folders or not in_pictures(parent) or is_junk(it.get("name", "")) or not it.get("size"):
+        if parent not in folders or not in_pictures(parent) or "file" not in it \
+                or is_junk(it.get("name", "")) or not it.get("size"):
             continue
         taken = ((it.get("photo") or {}).get("takenDateTime") or "")[:4]
+        key = file_key(it)
+        if key[0] == "name+size":
+            key = ("no fingerprint", it["id"])  # never treated as a copy of anything
         files.append({"id": it["id"], "name": it.get("name", ""), "folder": parent, "size": it["size"],
-                      "key": file_key(it), "year": taken if taken.isdigit() else ""})
+                      "key": key, "year": taken if taken.isdigit() and taken >= "1980" else ""})
     where = defaultdict(list)
     for i, f in enumerate(files):
         where[f["key"]].append(i)
@@ -295,7 +316,11 @@ def main():
     except NotSignedIn:
         print("Not signed in. Start the review tool with run.bat, sign in, then run this again.")
         sys.exit(1)
-    p = plan(root_id, pics_id, folders, items, args.folder, args.clean)
+    try:
+        p = plan(root_id, pics_id, folders, items, args.folder, args.clean)
+    except ValueError as e:
+        print(f"\r{e}".ljust(110))
+        sys.exit(1)
     if p is None:
         print(f'No folder in Pictures matches "{args.folder}".')
         sys.exit(1)

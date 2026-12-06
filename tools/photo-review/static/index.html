@@ -105,7 +105,13 @@ function n(x) { return (x || 0).toLocaleString("en-GB"); }
 
 // ---------- Status bar ----------
 async function refreshStatus() {
-  status = await api("/api/status" + (year ? "?year=" + encodeURIComponent(year) : ""));
+  try { status = await api("/api/status" + (year ? "?year=" + encodeURIComponent(year) : "")); }
+  catch (e) {
+    const b = $("banner"); b.className = "banner error"; b.style.display = "block";
+    b.textContent = "Lost contact with the photo tools. Is the black window still open? If you closed it, run run.bat again. Retrying…";
+    clearTimeout(polling); polling = setTimeout(refreshStatus, 3000);
+    return;
+  }
   const busy = !!status.job;
   $("signinBtn").hidden = status.signed_in;
   $("scanBtn").disabled = busy || !status.signed_in;

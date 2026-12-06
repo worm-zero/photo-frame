@@ -83,7 +83,7 @@ def list_drive(od: OneDrive, everywhere: bool = False, progress=None):
     report = progress or say
     root = od.get_json("/me/drive/root?$select=id")
     pics = od.get_json("/me/drive/special/photos?$select=id,name")
-    folders, files = {pics["id"]: (pics.get("name", "Pictures"), root["id"])}, []
+    folders, files = {pics["id"]: (pics.get("name", "Pictures"), root["id"])}, {}
     start = "/me/drive/root" if everywhere else f"/me/drive/items/{q(pics['id'])}"
     url = start + "/delta?$select=id,name,file,folder,deleted,parentReference,size,photo,fileSystemInfo"
     seen = 0
@@ -91,18 +91,24 @@ def list_drive(od: OneDrive, everywhere: bool = False, progress=None):
         page = od.get_json(url)
         for it in page.get("value", []):
             seen += 1
+            # Delta can list the same item more than once, or list it and later report it
+            # deleted, so keep only the latest word on each item.
             if "deleted" in it:
+                folders.pop(it["id"], None)
+                files.pop(it["id"], None)
                 continue
             parent = (it.get("parentReference") or {}).get("id")
             if "folder" in it:
                 folders[it["id"]] = (it.get("name", ""), parent if it["id"] != root["id"] else None)
-            elif "file" in it:
-                files.append(it)
+            else:
+                # Files, and also things that aren't plain files (OneNote notebooks, shortcuts
+                # to shared folders): those make a folder unsafe to delete as a whole.
+                files[it["id"]] = it
         report(f"Listing {'your OneDrive' if everywhere else 'Pictures'}… {seen:,} items so far")
         url = page.get("@odata.nextLink")
     if progress is None:
         print()
-    return root["id"], pics["id"], folders, files
+    return root["id"], pics["id"], folders, list(files.values())
 
 
 def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), everywhere=False):
@@ -163,18 +169,41 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
             return 1
         return 2
 
-    files, junk = [], 0
+    files, junk, weak, blocked = [], 0, 0, set()
     for it in items:
-        if is_junk(it.get("name", "")) or not it.get("size"):
-            junk += 1
-            continue
         parent = (it.get("parentReference") or {}).get("id")
         if parent not in folders:
             continue
         if not everywhere and pics_id not in chain_of(parent):
             continue
+        if "file" not in it:
+            blocked.update(chain_of(parent))  # a notebook, shortcut etc. lives here
+            continue
+        if is_junk(it.get("name", "")) or not it.get("size"):
+            junk += 1
+            continue
+        key = file_key(it)
+        if key[0] == "name+size":
+            # No fingerprint from OneDrive: a matching name and size isn't proof of the same
+            # photo, so it never counts as a copy of anything.
+            weak += 1
+            key = ("no fingerprint", it["id"])
         files.append({"id": it["id"], "name": it.get("name", ""), "folder": parent,
-                      "size": it.get("size") or 0, "key": file_key(it)})
+                      "size": it.get("size") or 0, "key": key})
+
+    def library(fid):
+        """The top folder in Pictures this folder belongs to, e.g. Andy's Photos."""
+        ch = chain_of(fid)
+        return ch[ch.index(pics_id) - 1] if pics_id in ch and ch.index(pics_id) > 0 else None
+
+    def counts_as_copy(i, j, fid):
+        """Whether file j can stand in for file i if folder fid (holding i) is deleted."""
+        fi, fj = files[i]["folder"], files[j]["folder"]
+        if j == i or in_clean_area(fj) or tier(fj) < max(tier(fid), tier(fi)):
+            return False
+        # A photo filed in someone's year folders isn't removed because a copy is filed in
+        # another person's (e.g. the same photo in Andy's Photos and Helen's Photos).
+        return tier(fi) < 3 or library(fi) == library(fj)
 
     where = defaultdict(list)  # content -> indexes of every file with that content
     for i, f in enumerate(files):
@@ -185,20 +214,19 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     for i, f in enumerate(files):
         # Only copies outside Camera Roll count (that's being cleared out), and only copies
         # in folders at least as high on the keep list as the folder being considered.
-        others = [(set(chain_of(files[j]["folder"])), tier(files[j]["folder"])) for j in where[f["key"]]
-                  if j != i and not in_clean_area(files[j]["folder"])]
+        others = [(j, set(chain_of(files[j]["folder"]))) for j in where[f["key"]] if j != i]
         for anc in chain_of(f["folder"]):
             total[anc] += 1
             size[anc] += f["size"]
             members[anc].append(i)
-            # A copy only counts if it's at least as well filed as this file is now (so a
-            # photo in a year folder is never "covered" by a copy in a temp or mirror folder).
-            if any(anc not in oc and t >= max(tier(anc), tier(f["folder"])) for oc, t in others):
+            # A copy only counts if it's outside this folder and at least as well filed as this
+            # file is now (so a photo in a year folder is never "covered" by a temp copy).
+            if any(anc not in oc and counts_as_copy(i, j, anc) for j, oc in others):
                 covered[anc] += 1
 
     # ---- Whole folders ----
     protected = {root_id, pics_id}
-    full = [fid for fid in total if fid not in protected and not in_clean_area(fid)
+    full = [fid for fid in total if fid not in protected and fid not in blocked and not in_clean_area(fid)
             and tier(fid) < 4 and covered[fid] == total[fid]]
     full_set = set(full)
     tops = [fid for fid in full if not any(a in full_set for a in chain_of(fid)[1:])]
@@ -213,9 +241,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     for fid in tops:
         gone = set(chosen) | {fid}
         ok = all(
-            any(not deleted(files[j]["folder"], gone) for j in where[files[i]["key"]]
-                if j != i and not in_clean_area(files[j]["folder"])
-                and tier(files[j]["folder"]) >= max(tier(fid), tier(files[i]["folder"])))
+            any(not deleted(files[j]["folder"], gone) and counts_as_copy(i, j, fid) for j in where[files[i]["key"]])
             for i in members[fid]
         )
         (chosen if ok else held).append(fid)
@@ -244,8 +270,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
         tally, outside_pics = Counter(), 0
         for i in members[fid]:
             keep = {files[j]["folder"] for j in where[files[i]["key"]]
-                    if j != i and not gone_file(j) and not in_clean_area(files[j]["folder"])
-                    and tier(files[j]["folder"]) >= max(tier(fid), tier(files[i]["folder"]))}
+                    if not gone_file(j) and counts_as_copy(i, j, fid)}
             for d in keep:
                 tally[path_of(d)] += 1
             if pics_id in chain_of(fid) and keep and not any(pics_id in chain_of(d) for d in keep):
@@ -278,7 +303,6 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
             partial.append({"path": path_of(fid), "files": n, "dupes": c, "unique": unique})
     partial.sort(key=lambda r: (-r["dupes"] / r["files"], r["path"]))
 
-    weak = sum(1 for f in files if f["key"][0] == "name+size")
     return {"scope": "your whole OneDrive" if everywhere else "Pictures",
             "cleaned": clean_labels, "files": len(files), "junk": junk, "weak": weak, "safe": safe, "held": held_rows,
             "partial": partial[:60], "clean": clean}
