@@ -117,7 +117,7 @@ def run_job(name, fn):
 
 
 def do_scan(progress):
-    photos = scanner.list_pictures(od, progress)
+    photos = scanner.list_pictures(od, progress, DATA)
     store.mark_all_unseen()
     for i, p in enumerate(photos, 1):
         store.upsert(p)
@@ -369,8 +369,10 @@ def api_tool_duplicates_delete():
         # Check again just before deleting, in case anything changed in OneDrive since the
         # check (a kept copy moved or deleted elsewhere): only delete what is still safe.
         o = state["options"]
+        # Deleting is the one step that reads everything afresh rather than just the changes.
         root_id, pics_id, all_folders, items = duplicates.list_drive(od, o["everywhere"],
-                                                                     lambda m, *a: progress("Re-checking before deleting… " + m.split("… ")[-1]))
+                                                                     lambda m, *a: progress("Re-checking everything before deleting… " + m.split("… ")[-1]),
+                                                                     full=True)
         fresh = duplicates.analyse(root_id, pics_id, all_folders, items, o["keep"], o["clean"], o["everywhere"])
         still_safe = {s["id"] for s in fresh["safe"]}
         go_folders = [f for f in folders if f["id"] in still_safe]

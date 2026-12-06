@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import piexif
 import requests
 
+import listing
 from fixer import _head, _orientation_slot, find_damaged
 from onedrive import OneDrive, q
 from store import Store
@@ -67,9 +68,23 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
     turned = [r for r in store.query("SELECT id, name, folder, year, apply_note FROM photos "
                                      "WHERE apply_note LIKE 'Turned%' OR apply_note LIKE 'Repaired: details%'")
               if NOTE.search(r["apply_note"] or "")]
-    ok, wrong = 0, []
+    # Photos already confirmed, whose file hasn't changed since (same cTag) and whose note is
+    # the same, are counted as confirmed without reading them again.
+    data_dir = os.path.dirname(backup_dir) if backup_dir else DATA
+    memo_path = os.path.join(data_dir, "confirmed.json")
+    try:
+        with open(memo_path, encoding="utf-8") as f:
+            memo = json.load(f)
+    except (OSError, ValueError):
+        memo = {}
+    report("Fetching changes to Pictures…")
+    ctags = {it["id"]: it.get("cTag") for it in listing.load(od, data_dir, False, report)[3]}
+    key = lambda p: f"{ctags.get(p['id'])}|{p['apply_note']}"  # noqa: E731
+    known = [p for p in turned if ctags.get(p["id"]) and memo.get(p["id"], {}).get("tag") == key(p)]
+    to_read = [p for p in turned if p not in known]
+    ok, wrong = len(known), []
     with ThreadPoolExecutor(max_workers=6) as pool:
-        futs = {pool.submit(read_tag, od, p["id"]): p for p in turned}
+        futs = {pool.submit(read_tag, od, p["id"]): p for p in to_read}
         for n, fut in enumerate(as_completed(futs), 1):
             p = futs[fut]
             expected = int(NOTE.search(p["apply_note"]).group(2))
@@ -79,9 +94,11 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
                 actual = f"error ({e})"
             if actual == expected:
                 ok += 1
+                memo.setdefault(p["id"], {})["tag"] = key(p)
             else:
                 wrong.append({"path": f"{p['folder']}/{p['name']}", "expected": expected, "found": str(actual)})
-            report(f"Checking turned photos in OneDrive… {n:,} of {len(turned):,}", n, len(turned))
+            report(f"Checking turned photos in OneDrive… {n:,} of {len(to_read):,} (plus {len(known):,} already confirmed)",
+                   n, len(to_read))
 
     pending = store.pending_rotations()
     by_year = Counter(p["year"] for p in pending)
@@ -93,7 +110,18 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
     damaged = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0, "bare": 0, "checked": 0}
     if backup_dir is not None:
-        damaged = find_damaged(od, store, backup_dir, report)
+        fine_before = {i for i, m in memo.items() if m.get("details") == ctags.get(i)}
+        damaged = find_damaged(od, store, backup_dir, report, skip=fine_before)
+        for i in damaged.get("fine_ids", []):
+            if ctags.get(i):
+                memo.setdefault(i, {})["details"] = ctags[i]
+    try:
+        tmp = memo_path + ".part"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(memo, f)
+        os.replace(tmp, memo_path)
+    except OSError:
+        pass
     return {"damaged": {"wiped": len(damaged["wiped"]), "stripped": len(damaged["stripped"]),
                         "unchecked": damaged["unchecked"], "no_copy": damaged["no_copy"],
                         "gone": damaged["gone"], "bare": damaged["bare"], "checked": damaged["checked"]},

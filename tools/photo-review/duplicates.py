@@ -135,37 +135,14 @@ def file_key(item: dict):
     return ("name+size", item.get("name", "").lower(), item.get("size"))
 
 
-def list_drive(od: OneDrive, everywhere: bool = False, progress=None):
-    """Lists Pictures (or, with everywhere, the whole OneDrive): folders and files."""
-    report = progress or say
-    root = od.get_json("/me/drive/root?$select=id")
-    pics = od.get_json("/me/drive/special/photos?$select=id,name")
-    folders, files = {pics["id"]: (pics.get("name", "Pictures"), root["id"])}, {}
-    start = "/me/drive/root" if everywhere else f"/me/drive/items/{q(pics['id'])}"
-    url = start + "/delta?$select=id,name,file,folder,deleted,parentReference,size,photo,fileSystemInfo"
-    seen = 0
-    while url:
-        page = od.get_json(url)
-        for it in page.get("value", []):
-            seen += 1
-            # Delta can list the same item more than once, or list it and later report it
-            # deleted, so keep only the latest word on each item.
-            if "deleted" in it:
-                folders.pop(it["id"], None)
-                files.pop(it["id"], None)
-                continue
-            parent = (it.get("parentReference") or {}).get("id")
-            if "folder" in it:
-                folders[it["id"]] = (it.get("name", ""), parent if it["id"] != root["id"] else None)
-            else:
-                # Files, and also things that aren't plain files (OneNote notebooks, shortcuts
-                # to shared folders): those make a folder unsafe to delete as a whole.
-                files[it["id"]] = it
-        report(f"Listing {'your OneDrive' if everywhere else 'Pictures'}… {seen:,} items so far")
-        url = page.get("@odata.nextLink")
+def list_drive(od: OneDrive, everywhere: bool = False, progress=None, full: bool = False):
+    """Lists Pictures (or, with everywhere, the whole OneDrive): folders and files. Uses the
+    saved listing, fetching only what changed since last time."""
+    import listing  # here to keep this module usable on its own
+    result = listing.load(od, DATA, everywhere, progress or say, full)
     if progress is None:
         print()
-    return root["id"], pics["id"], folders, list(files.values())
+    return result
 
 
 def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), everywhere=False):

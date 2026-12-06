@@ -19,25 +19,33 @@ def is_photo(item: dict) -> bool:
     return mime.startswith("image/") or "image" in item or "photo" in item
 
 
-def list_pictures(od: OneDrive, progress) -> list:
-    """Every photo under Pictures, with its folder path, date taken and rotation tag."""
-    root = od.get_json("/me/drive/special/photos?$select=id,name")
-    root_id, root_name = root["id"], root.get("name") or "Pictures"
-    folders = {root_id: (root_name, None)}
-    photos = []
-    url = f"/me/drive/items/{q(root_id)}/delta?$select={FIELDS}"
-    seen = 0
-    while url:
-        page = od.get_json(url)
-        for it in page.get("value", []):
-            seen += 1
-            parent = (it.get("parentReference") or {}).get("id")
-            if "folder" in it and it["id"] != root_id:
-                folders[it["id"]] = (it.get("name", ""), parent)
-            elif is_photo(it):
-                photos.append((it, parent))
-        progress(f"Listing your Pictures folder… {seen:,} items so far")
-        url = page.get("@odata.nextLink")
+def list_pictures(od: OneDrive, progress, data_dir=None) -> list:
+    """Every photo under Pictures, with its folder path, date taken and rotation tag. Uses the
+    saved listing (only changes are fetched) when data_dir is given."""
+    import listing
+    if data_dir:
+        _, root_id, all_folders, items = listing.load(od, data_dir, False, progress)
+        root_name = all_folders[root_id][0]
+        folders = {k: (v[0], None if k == root_id else v[1]) for k, v in all_folders.items()}
+        photos = [(it, (it.get("parentReference") or {}).get("id")) for it in items if is_photo(it)]
+    else:
+        root = od.get_json("/me/drive/special/photos?$select=id,name")
+        root_id, root_name = root["id"], root.get("name") or "Pictures"
+        folders = {root_id: (root_name, None)}
+        photos = []
+        url = f"/me/drive/items/{q(root_id)}/delta?$select={FIELDS}"
+        seen = 0
+        while url:
+            page = od.get_json(url)
+            for it in page.get("value", []):
+                seen += 1
+                parent = (it.get("parentReference") or {}).get("id")
+                if "folder" in it and it["id"] != root_id:
+                    folders[it["id"]] = (it.get("name", ""), parent)
+                elif is_photo(it):
+                    photos.append((it, parent))
+            progress(f"Listing your Pictures folder… {seen:,} items so far")
+            url = page.get("@odata.nextLink")
 
     cache = {}
 

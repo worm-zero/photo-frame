@@ -441,7 +441,7 @@ def _old_tool_couldnt_read(data: bytes) -> bool:
         return True
 
 
-def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
+def find_damaged(od: OneDrive, store, backup_dir: str, progress, skip=frozenset()) -> dict:
     """Compares each photo the tool has changed with every earlier copy available, and lists
     those that lost details (an earlier version of the tool could do this)."""
     from duplicates import parallel  # here to avoid a circular import
@@ -451,6 +451,8 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
     rows = [r for r in store.query("SELECT id, name, folder, applied_rot, apply_note FROM photos")
             if r["applied_rot"] or safe(r["id"]) in backed
             or (r["apply_note"] or "").startswith(("Turned", "Corrupt", "Repaired", UPLOADING))]
+    skipped = sum(1 for r in rows if r["id"] in skip)
+    rows = [r for r in rows if r["id"] not in skip]  # already found fine, and unchanged since
 
     def check(r):
         try:
@@ -468,7 +470,7 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
             return "bare" if _detail_count(after) == 0 else None
         return {"id": r["id"], "path": f"{r['folder']}/{r['name']}", "kind": worst, "source": best_src}
 
-    found = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0, "bare": 0}
+    found = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0, "bare": 0, "fine_ids": []}
     for n, (r, res, err) in enumerate(parallel(rows, check), 1):
         if r is None:
             raise requests.ConnectionError("lost the connection while checking")
@@ -482,10 +484,13 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress) -> dict:
             found["no_copy"] += 1
         elif res == "bare":
             found["bare"] += 1
+            found["fine_ids"].append(r["id"])
+        elif res is None:
+            found["fine_ids"].append(r["id"])
         elif res:
             found[res["kind"]].append(res)
         progress(f"Comparing changed photos with their originals… {n:,} of {len(rows):,}", n, len(rows))
-    found["checked"] = len(rows)
+    found["checked"] = len(rows) + skipped
     return found
 
 
