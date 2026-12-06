@@ -9,6 +9,7 @@ says the saved position is too old (it can), the listing simply starts afresh.
 import json
 import os
 import threading
+import time
 
 import requests
 
@@ -16,6 +17,7 @@ from onedrive import OneDrive, q
 
 FIELDS = "id,name,cTag,file,folder,image,photo,video,package,remoteItem,deleted,parentReference,size,fileSystemInfo"
 VERSION = 3
+FULL_EVERY = 7 * 24 * 3600  # read everything afresh at least weekly, whatever happens
 _lock = threading.Lock()
 
 
@@ -24,13 +26,28 @@ def _path(data_dir: str, everywhere: bool) -> str:
 
 
 def _save(path: str, state: dict):
+    """Saves the listing; if Windows has the file locked for a moment, tries again, and if it
+    still can't, carries on without saving (the next run just reads more)."""
     tmp = path + ".part"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(state, f)
-    os.replace(tmp, path)
+    for attempt in range(5):
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            os.replace(tmp, path)
+            return
+        except OSError:
+            time.sleep(0.5 * (attempt + 1))
 
 
 def load(od: OneDrive, data_dir: str, everywhere: bool = False, progress=None, full: bool = False):
+    for attempt in range(2):
+        result, suspicious = _load(od, data_dir, everywhere, progress, full or attempt == 1)
+        if not suspicious:
+            return result
+    return result
+
+
+def _load(od: OneDrive, data_dir: str, everywhere: bool, progress, full: bool):
     """(root_id, pictures_id, folders {id: (name, parent_id)}, items [every non-folder item]).
     progress(message) is called as pages arrive. full=True reads everything afresh (used
     before deleting, where certainty matters more than speed)."""
@@ -45,17 +62,20 @@ def load(od: OneDrive, data_dir: str, everywhere: bool = False, progress=None, f
             try:
                 with open(path, encoding="utf-8") as f:
                     state = json.load(f)
-                if state.get("version") != VERSION or state.get("root") != root or state.get("pics") != pics_id:
+                if (state.get("version") != VERSION or state.get("root") != root or state.get("pics") != pics_id
+                        or time.time() - state.get("full_at", 0) > FULL_EVERY):
                     state = None
             except (OSError, ValueError):
                 state = None
         fresh = state is None
         if fresh:
-            state = {"version": VERSION, "root": root, "pics": pics_id, "delta": None, "folders": {}, "items": {}}
+            state = {"version": VERSION, "root": root, "pics": pics_id, "delta": None, "folders": {}, "items": {},
+                     "full_at": time.time(), "odd": []}
         start = "/me/drive/root" if everywhere else f"/me/drive/items/{q(pics_id)}"
         url = state["delta"] or f"{start}/delta?$select={FIELDS}"
         what = "your OneDrive" if everywhere else "Pictures"
         seen = 0
+        reported_counts = {}  # folders in this batch of changes, with how many items they hold
         while url:
             try:
                 page = od.get_json(url)
@@ -63,7 +83,7 @@ def load(od: OneDrive, data_dir: str, everywhere: bool = False, progress=None, f
                 if e.response is not None and e.response.status_code == 410 and not fresh:
                     # OneDrive can't give changes from that far back: read everything again.
                     fresh, seen = True, 0
-                    state.update(delta=None, folders={}, items={})
+                    state.update(delta=None, folders={}, items={}, full_at=time.time(), odd=[])
                     url = f"{start}/delta?$select={FIELDS}"
                     continue
                 raise
@@ -78,6 +98,8 @@ def load(od: OneDrive, data_dir: str, everywhere: bool = False, progress=None, f
                 if "folder" in it:
                     state["folders"][iid] = [it.get("name", ""), parent if iid != root else None]
                     state["items"].pop(iid, None)
+                    if it["folder"].get("childCount") is not None:
+                        reported_counts[iid] = it["folder"]["childCount"]
                 else:
                     state["items"][iid] = it
                     state["folders"].pop(iid, None)
@@ -85,6 +107,22 @@ def load(od: OneDrive, data_dir: str, everywhere: bool = False, progress=None, f
             url = page.get("@odata.nextLink")
             if not url:
                 state["delta"] = page.get("@odata.deltaLink")
+
+        # A check that nothing was missed: each folder reported in this batch should hold as
+        # many items as OneDrive says it has. (If a folder is moved in from elsewhere, OneDrive
+        # may not list what's inside it.) If not, read everything afresh.
+        held = {}
+        for v in state["folders"].values():
+            held[v[1]] = held.get(v[1], 0) + 1
+        for it in state["items"].values():
+            p = (it.get("parentReference") or {}).get("id")
+            held[p] = held.get(p, 0) + 1
+        mismatched = {f for f, n in reported_counts.items() if held.get(f, 0) != n}
+        if fresh:
+            state["odd"] = sorted(mismatched)  # folders whose counts never agree (e.g. hidden items)
+            suspicious = False
+        else:
+            suspicious = bool(mismatched - set(state.get("odd", [])))
 
         folders = {k: tuple(v) for k, v in state["folders"].items()}
         folders[pics_id] = (pics.get("name", "Pictures"), root)
@@ -107,8 +145,9 @@ def load(od: OneDrive, data_dir: str, everywhere: bool = False, progress=None, f
         folders = {k: v for k, v in folders.items() if reach.get(k)}
         items = [it for it in state["items"].values()
                  if reach.get((it.get("parentReference") or {}).get("id"), False)]
-        _save(path, state)
-        return root, pics_id, folders, items
+        if not suspicious:
+            _save(path, state)
+        return (root, pics_id, folders, items), suspicious
 
 
 def forget(data_dir: str):

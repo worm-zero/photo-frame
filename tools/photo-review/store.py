@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS photos (
     user_rot    INTEGER,       -- your choice (NULL = no action)
     user_hide   INTEGER,       -- your choice (NULL = no action)
     applied_rot INTEGER NOT NULL DEFAULT 0, -- turn already written to OneDrive
-    apply_note  TEXT
+    apply_note  TEXT,
+    base_tag    INTEGER        -- the rotation tag the preview (and so the AI and you) saw
 );
 CREATE INDEX IF NOT EXISTS photos_year ON photos(year);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -44,7 +45,13 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.lock = threading.Lock()
         with self.lock:
+            # Faster, still safe: commits don't wait for the disk every time.
+            self.db.execute("PRAGMA journal_mode=WAL")
+            self.db.execute("PRAGMA synchronous=NORMAL")
             self.db.executescript(SCHEMA)
+            cols = {r[1] for r in self.db.execute("PRAGMA table_info(photos)")}
+            if "base_tag" not in cols:  # databases made by an earlier version
+                self.db.execute("ALTER TABLE photos ADD COLUMN base_tag INTEGER")
             self.db.commit()
 
     def execute(self, sql: str, args=()):
@@ -52,6 +59,12 @@ class Store:
             cur = self.db.execute(sql, args)
             self.db.commit()
             return cur
+
+    def executemany(self, sql: str, rows):
+        """Many updates in one go (one commit), which is far quicker than one at a time."""
+        with self.lock:
+            self.db.executemany(sql, rows)
+            self.db.commit()
 
     def query(self, sql: str, args=()):
         with self.lock:
@@ -82,6 +95,19 @@ class Store:
             p,
         )
 
+    def upsert_many(self, photos: list):
+        """Adds or updates many photos in one go (one commit)."""
+        self.executemany(
+            """
+            INSERT INTO photos (id, name, folder, taken, year, size, tag, seen)
+            VALUES (:id, :name, :folder, :taken, :year, :size, :tag, 1)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name, folder = excluded.folder, taken = excluded.taken,
+                year = excluded.year, size = excluded.size, tag = excluded.tag, seen = 1
+            """,
+            photos,
+        )
+
     def drop_unseen(self) -> int:
         return self.execute("DELETE FROM photos WHERE seen = 0").rowcount
 
@@ -91,9 +117,10 @@ class Store:
         return self.query(
             f"""
             SELECT year, COUNT(*) AS count,
-                   SUM(CASE WHEN rot != applied_rot THEN 1 ELSE 0 END) AS to_rotate,
+                   SUM(CASE WHEN rot != applied_rot AND (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')
+                            THEN 1 ELSE 0 END) AS to_rotate,
                    SUM(hide) AS hidden
-            FROM (SELECT year, applied_rot, {EFFECTIVE} FROM photos)
+            FROM (SELECT year, name, applied_rot, {EFFECTIVE} FROM photos)
             GROUP BY year ORDER BY (year = 'Undated'), year
             """
         )
@@ -123,7 +150,7 @@ class Store:
         """Photos still to turn (only JPEGs can be), optionally for one year."""
         return self.query(
             f"""
-            SELECT * FROM (SELECT id, name, folder, year, size, applied_rot, apply_note, {EFFECTIVE} FROM photos)
+            SELECT * FROM (SELECT id, name, folder, year, size, applied_rot, apply_note, base_tag, {EFFECTIVE} FROM photos)
             WHERE (rot != applied_rot OR apply_note LIKE 'Uploading:%')
               AND (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')
               AND (? IS NULL OR year = ?)
@@ -143,7 +170,16 @@ class Store:
         remade) so the AI looks at it again on the next scan."""
         self.execute(
             "UPDATE photos SET thumb = 1, ai_rot = NULL, ai_rot_conf = NULL, user_rot = NULL, "
-            "applied_rot = 0, apply_note = ? WHERE id = ?",
+            "applied_rot = 0, base_tag = 1, apply_note = ? WHERE id = ?",
+            (note, photo_id),
+        )
+
+    def changed_elsewhere(self, photo_id: str, note: str):
+        """The photo was turned or changed outside this tool after you reviewed it: forget
+        the preview, suggestion and your choice, so it's looked at afresh next time."""
+        self.execute(
+            "UPDATE photos SET thumb = 0, ai_rot = NULL, ai_rot_conf = NULL, user_rot = NULL, "
+            "applied_rot = 0, base_tag = NULL, apply_note = ? WHERE id = ?",
             (note, photo_id),
         )
 

@@ -8,6 +8,7 @@ import time
 import urllib.parse
 
 import requests
+import requests.adapters
 
 AUTH = "https://login.microsoftonline.com/consumers/oauth2/v2.0"
 GRAPH = "https://graph.microsoft.com/v1.0"
@@ -30,6 +31,11 @@ class OneDrive:
         self.token_path = token_path
         self.lock = threading.Lock()
         self.s = requests.Session()
+        # Enough reusable connections for the parallel steps (each new one over Starlink costs
+        # a fresh secure handshake).
+        adapter = requests.adapters.HTTPAdapter(pool_connections=8, pool_maxsize=24)
+        self.s.mount("https://", adapter)
+        self.pause_until = 0.0  # when OneDrive asks us to slow down, every thread waits
         self.tok = {}
         if os.path.exists(token_path):
             try:
@@ -118,6 +124,9 @@ class OneDrive:
         force = False
         r, last_error = None, None
         for attempt in range(10):
+            wait = self.pause_until - time.time()
+            if wait > 0:
+                time.sleep(wait)
             try:
                 # Getting a fresh sign-in token can hit a dropped connection too.
                 h = dict(headers or {})
@@ -134,7 +143,11 @@ class OneDrive:
                 continue
             if r.status_code in (429, 500, 502, 503, 504):
                 wait = r.headers.get("Retry-After")
-                time.sleep(min(int(wait) if wait and wait.isdigit() else 5 * (attempt + 1), 120))
+                pause = min(int(wait) if wait and wait.isdigit() else 5 * (attempt + 1), 120)
+                if r.status_code in (429, 503):
+                    # OneDrive is asking us to slow down: hold every thread, not just this one.
+                    self.pause_until = max(self.pause_until, time.time() + pause)
+                time.sleep(pause)
                 continue
             return r
         if r is None or last_error is not None:

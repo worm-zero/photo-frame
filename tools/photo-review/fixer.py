@@ -302,6 +302,17 @@ def _fix_one(od: OneDrive, store, backup_dir: str, preview_path, p: dict) -> str
         extra = (p["rot"] - applied) % 360
         if extra == 0:
             return "fixed"
+        # Was the photo turned somewhere else (e.g. the Photos app) after you reviewed it? Then
+        # your choice was made on a picture that's no longer what's in OneDrive: don't add to it.
+        base = p.get("base_tag")
+        if base in TAG_TO_DEG:
+            has_exif, slot = _orientation_slot(original)
+            now = slot[2] if slot else (None if has_exif else 1)
+            expected = DEG_TO_TAG[(TAG_TO_DEG[base] + applied) % 360]
+            if now in TAG_TO_DEG and now != expected:
+                store.changed_elsewhere(p["id"], "Skipped: turned or changed elsewhere since you reviewed it - "
+                                                 "press Update the photo list and look at it again")
+                return "skipped"
         save_backup(backup_dir, p["id"], name, original)
         try:
             updated, old_tag, new_tag = retag_jpeg(original, extra)
@@ -412,8 +423,8 @@ def _damage(before: bytes, after: bytes) -> str:
     or changed, "" if all is well. Rotation is ignored, as that was meant to change."""
     try:
         b = _details(before)
-    except Exception:  # noqa: BLE001 - this copy can't be read: nothing to compare
-        return ""
+    except Exception:  # noqa: BLE001 - the earlier copy can't be read: can't compare
+        return "unreadable"
     try:
         a = _details(after)
     except Exception:  # noqa: BLE001
@@ -466,6 +477,8 @@ def find_damaged(od: OneDrive, store, backup_dir: str, progress, skip=frozenset(
             return "no copy"
         best_src = sources[0]  # the oldest version if OneDrive still has one, else the saved copy
         worst = _damage(_original_bytes(od, r["id"], best_src, head_only=True), after)
+        if worst == "unreadable":
+            raise ValueError("the earlier copy couldn't be read")  # counted as "couldn't compare"
         if not worst:
             return "bare" if _detail_count(after) == 0 else None
         return {"id": r["id"], "path": f"{r['folder']}/{r['name']}", "kind": worst, "source": best_src}

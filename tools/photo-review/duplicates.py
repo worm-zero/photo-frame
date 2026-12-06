@@ -163,6 +163,13 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
         chain[fid] = out
         return out
 
+    chain_sets = {}
+
+    def chain_set(fid):
+        if fid not in chain_sets:
+            chain_sets[fid] = frozenset(chain_of(fid))
+        return chain_sets[fid]
+
     path_cache = {}
 
     def path_of(fid):
@@ -238,14 +245,21 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
         ch = chain_of(fid)
         return ch[ch.index(pics_id) - 1] if pics_id in ch and ch.index(pics_id) > 0 else None
 
+    # People's libraries: the top folders in Pictures that hold year folders (Andy's Photos,
+    # Helen's Photos), not counting year folders a phone makes inside Camera Roll.
+    person_libs = {library(f) for f in folders
+                   if YEAR.match(folders[f][0].lower()) and not in_clean_area(f) and library(f) not in (None, f)}
+
     def counts_as_copy(i, j, fid):
         """Whether file j can stand in for file i if folder fid (holding i) is deleted."""
         fi, fj = files[i]["folder"], files[j]["folder"]
         if j == i or in_clean_area(fj) or tier(fj) < max(tier(fid), tier(fi)):
             return False
-        # A photo filed in someone's year folders isn't removed because a copy is filed in
-        # another person's (e.g. the same photo in Andy's Photos and Helen's Photos).
-        return tier(fi) < 3 or library(fi) == library(fj)
+        # Nothing in one person's library is removed because a copy is in the other's (the same
+        # photo in Andy's Photos and Helen's Photos stays in both), whatever folder it's in.
+        # A photo in a person's library only counts as kept if it's kept in that same library.
+        li = library(fi)
+        return li not in person_libs or library(fj) == li
 
     where = defaultdict(list)  # content -> indexes of every file with that content
     for i, f in enumerate(files):
@@ -256,7 +270,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     for i, f in enumerate(files):
         # Only copies outside Camera Roll count (that's being cleared out), and only copies
         # in folders at least as high on the keep list as the folder being considered.
-        others = [(j, set(chain_of(files[j]["folder"]))) for j in where[f["key"]] if j != i]
+        others = [(j, chain_set(files[j]["folder"])) for j in where[f["key"]] if j != i]
         for anc in chain_of(f["folder"]):
             total[anc] += 1
             size[anc] += f["size"]
@@ -268,7 +282,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
 
     # ---- Whole folders ----
     # Never offer the drive's top-level folders (Documents, Desktop, Pictures …) as a whole.
-    protected = {root_id, pics_id} | {f for f, (_, parent) in folders.items() if parent == root_id}
+    protected = {root_id, pics_id} | {f for f, (_, parent) in folders.items() if parent == root_id} | person_libs
     full = [fid for fid in total if fid not in protected and fid not in blocked and not in_clean_area(fid)
             and tier(fid) < 4 and covered[fid] == total[fid]]
     full_set = set(full)

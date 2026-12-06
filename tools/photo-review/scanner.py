@@ -19,12 +19,12 @@ def is_photo(item: dict) -> bool:
     return mime.startswith("image/") or "image" in item or "photo" in item
 
 
-def list_pictures(od: OneDrive, progress, data_dir=None) -> list:
+def list_pictures(od: OneDrive, progress, data_dir=None, full=False) -> list:
     """Every photo under Pictures, with its folder path, date taken and rotation tag. Uses the
     saved listing (only changes are fetched) when data_dir is given."""
     import listing
     if data_dir:
-        _, root_id, all_folders, items = listing.load(od, data_dir, False, progress)
+        _, root_id, all_folders, items = listing.load(od, data_dir, False, progress, full)
         root_name = all_folders[root_id][0]
         folders = {k: (v[0], None if k == root_id else v[1]) for k, v in all_folders.items()}
         photos = [(it, (it.get("parentReference") or {}).get("id")) for it in items if is_photo(it)]
@@ -86,7 +86,7 @@ def thumb_path(thumb_dir: str, photo_id: str) -> str:
     return os.path.join(thumb_dir, safe + ".jpg")
 
 
-def fetch_thumbnails(od: OneDrive, store, thumb_dir: str, progress, workers: int = 8):
+def fetch_thumbnails(od: OneDrive, store, thumb_dir: str, progress, workers: int = 12):
     """Downloads a preview for every photo that doesn't have one yet. Previews are shown
     the way OneDrive currently displays the photo (i.e. with its rotation tag applied)."""
     todo = store.query("SELECT id FROM photos WHERE thumb = 0")
@@ -104,15 +104,23 @@ def fetch_thumbnails(od: OneDrive, store, thumb_dir: str, progress, workers: int
             f.write(r.content)
         return pid, 1
 
-    done = 0
+    done, batch = 0, []
+    # The preview shows the photo as its current rotation tag makes it look; remember that
+    # tag (base_tag), so Apply can tell if the photo is turned elsewhere before it's applied.
+    sql = "UPDATE photos SET thumb = ?, base_tag = tag WHERE id = ?"
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = [pool.submit(one, row["id"]) for row in todo]
         for fut in as_completed(futures):
             try:
                 pid, state = fut.result()
-                store.execute("UPDATE photos SET thumb = ? WHERE id = ?", (state, pid))
+                batch.append((state, pid))
             except Exception:  # noqa: BLE001 - one bad preview shouldn't stop the scan
                 pass
+            if len(batch) >= 100:
+                store.executemany(sql, batch)
+                batch = []
             done += 1
             if done % 25 == 0 or done == total:
                 progress(f"Downloading previews… {done:,} of {total:,}")
+    if batch:
+        store.executemany(sql, batch)

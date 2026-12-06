@@ -94,7 +94,8 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
                 actual = f"error ({e})"
             if actual == expected:
                 ok += 1
-                memo.setdefault(p["id"], {})["tag"] = key(p)
+                if ctags.get(p["id"]):
+                    memo.setdefault(p["id"], {})["tag"] = key(p)
             else:
                 wrong.append({"path": f"{p['folder']}/{p['name']}", "expected": expected, "found": str(actual)})
             report(f"Checking turned photos in OneDrive… {n:,} of {len(to_read):,} (plus {len(known):,} already confirmed)",
@@ -110,7 +111,7 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
     damaged = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0, "bare": 0, "checked": 0}
     if backup_dir is not None:
-        fine_before = {i for i, m in memo.items() if m.get("details") == ctags.get(i)}
+        fine_before = {i for i, m in memo.items() if m.get("details") and m["details"] == ctags.get(i)}
         damaged = find_damaged(od, store, backup_dir, report, skip=fine_before)
         for i in damaged.get("fine_ids", []):
             if ctags.get(i):

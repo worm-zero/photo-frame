@@ -119,10 +119,16 @@ def run_job(name, fn):
 def do_scan(progress):
     photos = scanner.list_pictures(od, progress, DATA)
     store.mark_all_unseen()
-    for i, p in enumerate(photos, 1):
-        store.upsert(p)
-        if i % 500 == 0:
-            progress(f"Saving the photo list… {i:,} of {len(photos):,}")
+    progress(f"Saving the photo list ({len(photos):,} photos)…")
+    store.upsert_many(photos)
+    # If a lot of photos seem to have gone, make sure before forgetting them (and your
+    # choices about them): read everything afresh rather than trusting the saved listing.
+    missing = store.query("SELECT COUNT(*) AS n FROM photos WHERE seen = 0")[0]["n"]
+    total = store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"]
+    if missing > max(20, total // 50):
+        photos = scanner.list_pictures(od, progress, DATA, full=True)
+        store.mark_all_unseen()
+        store.upsert_many(photos)
     gone = store.drop_unseen()
     scanner.fetch_thumbnails(od, store, THUMBS, progress)
     ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress,
