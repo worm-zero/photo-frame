@@ -39,6 +39,8 @@ import re
 import sys
 import time
 import webbrowser
+
+import requests
 from collections import Counter, defaultdict
 
 from onedrive import NotSignedIn, OneDrive, q
@@ -371,7 +373,12 @@ def delete_clean(od: OneDrive, clean: list):
         w = csv.writer(log)
         w.writerow(["Deleted", "Already filed as", "Result"])
         for n, c in enumerate(clean, 1):
-            r = od.request("DELETE", f"/me/drive/items/{q(c['id'])}")
+            try:
+                r = od.request("DELETE", f"/me/drive/items/{q(c['id'])}")
+            except requests.RequestException:
+                print(f"\nLost the connection to OneDrive after {done:,} files. Nothing is half-done: "
+                      "run the same command again to carry on.")
+                break
             ok = r.status_code in (204, 404)
             done, failed = done + ok, failed + (not ok)
             w.writerow([c["path"], c["kept"], "ok" if ok else f"failed ({r.status_code})"])

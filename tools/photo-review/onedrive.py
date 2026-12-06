@@ -115,14 +115,16 @@ class OneDrive:
             url = GRAPH + url
         force = False
         r = None
-        for attempt in range(6):
-            h = dict(headers or {})
-            h["Authorization"] = "Bearer " + self.token(force)
-            force = False
+        for attempt in range(10):
             try:
+                # Getting a fresh sign-in token can hit a dropped connection too.
+                h = dict(headers or {})
+                h["Authorization"] = "Bearer " + self.token(force)
+                force = False
                 r = self.s.request(method, url, headers=h, timeout=180, **kw)
             except requests.RequestException:
-                time.sleep(5 * (attempt + 1))
+                # Wi-Fi blips, sleep and so on: keep trying for about five minutes.
+                time.sleep(min(5 * (attempt + 1), 60))
                 continue
             if r.status_code == 401:
                 force = True
@@ -133,7 +135,7 @@ class OneDrive:
                 continue
             return r
         if r is None:
-            raise requests.ConnectionError(f"Couldn't reach {url}")
+            raise requests.ConnectionError(f"Couldn't reach OneDrive for five minutes ({url})")
         return r
 
     def get_json(self, url: str) -> dict:
