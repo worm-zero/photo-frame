@@ -1,10 +1,10 @@
 """Organises a person's library (e.g. Pictures/Helen's Photos) into year folders:
 
-  - a named folder ("Thailand August 2007") moves whole into its year:
+  - a named folder you tick ("Thailand August 2007") moves whole into its year:
         Helen's Photos/2007/Thailand August 2007
-    The year comes from the folder's name, or else from the dates its photos were taken
-    (when most of them are from one year). Folders with no year in the name and photos
-    from several years are left where they are, and listed so you can decide.
+    Folders with a year in their name are ticked for you. For the others (no year in the
+    name: an event like "Sri Lanka", or a subject like "Cats") the year the photos suggest
+    is shown and you decide; anything unticked stays where it is.
   - a folder named only with a date code (202205_a, 2022-05, 20220501) and photos loose in
     the library itself go, photo by photo, into the Phone folder of their year:
         Helen's Photos/2022/Phone
@@ -85,7 +85,13 @@ def taken_year(item: dict):
     return m.group(1) if m and _photo_year_ok(m.group(1)) else None
 
 
-def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE):
+def valid_year(y) -> bool:
+    return isinstance(y, str) and bool(YEAR_FOLDER.fullmatch(y)) and _plausible(int(y))
+
+
+def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE, choices=None):
+    """choices: {folder id: year} for the named folders you ticked; None means the
+    suggestion (only folders with a year in their name)."""
     chain_cache, path_cache = {}, {}
 
     def chain_of(fid):
@@ -155,7 +161,7 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
         if folders[f][1] in folders:
             existing[path_of(folders[f][1]).lower()].add(folders[f][0].lower())
 
-    folder_moves, file_moves, left = [], [], []
+    folder_moves, file_moves, named_folders = [], [], []
     emptied = []  # date-code folders that the plan empties completely
 
     def phone_dest(it, fallback_year=None):
@@ -191,6 +197,9 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
                                    "why": how, "size": it.get("size") or 0, "year": year})
             emptied.append(fid)
             continue
+        entry = {"id": fid, "name": name, "path": path_of(fid), "files": len(files),
+                 "size": sum(it.get("size") or 0 for it in files)}
+        named_folders.append(entry)
         named, strong = year_from_name(name)
         years = Counter(y for y in (taken_year(it) for it in files) if y)
         dated = sum(years.values())
@@ -198,26 +207,41 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
         # The photos agree on one year: most of all the files (not just the dated ones), and
         # enough of them dated to go by.
         photos_say = top_year if (top_n >= ONE_YEAR_SHARE * len(files) and dated >= min(MIN_DATED, len(files))) else None
+        # Three groups: a year in the name (an event: ticked to move); no year in the name
+        # but the photos agree on one (could be an event or a subject: you decide); and the
+        # rest (photos from several years, or no dates: left unless you tick one).
         if named and strong:
-            year, how = named, "year in the folder's name"
+            group, year, why = "name", named, "year in the folder's name"
             if top_year and top_year != named and top_n >= ONE_YEAR_SHARE * dated:
-                how += f" (most of its photos are from {top_year})"
+                why += f" (most of its photos are from {top_year})"
         elif named and (photos_say == named or not dated):
-            year, how = named, "date in the folder's name" + (", matching its photos" if dated else "")
+            group, year, why = "name", named, "date in the folder's name" + (", matching its photos" if dated else "")
         elif photos_say and not named:
-            year, how = photos_say, f"the photos' dates ({top_n:,} of {len(files):,} from {photos_say})"
+            group, year, why = "photos", photos_say, f"{top_n:,} of {len(files):,} photos are from {photos_say}"
         else:
+            group, year = "left", named or top_year
             if named:
                 why = f"its name suggests {named} but its photos say {top_year or 'otherwise'}"
+            elif len(years) > 1:
+                why = f"photos from {min(years)} to {max(years)}"
             elif years:
-                why = (f"no year in its name, and photos from {min(years)} to {max(years)}" if len(years) > 1 else
-                       f"no year in its name, and only {dated:,} of {len(files):,} photos have a date")
+                why = f"only {dated:,} of {len(files):,} photos have a date"
             else:
-                why = "no year in its name, and no dates on its photos" if files else "it's empty"
-            left.append({"id": fid, "path": path_of(fid), "files": len(files), "why": why})
-            continue
-        folder_moves.append({"kind": "folder", "id": fid, "name": name, "from": lib, "to": f"{lib}/{year}", "year": year,
-                             "why": how, "files": len(files), "size": sum(it.get("size") or 0 for it in files)})
+                why = "no dates on its photos" if files else "it's empty"
+        entry.update(group=group, year=year or "", why=why)
+
+    if choices is None:
+        chosen = {e["id"]: e["year"] for e in named_folders if e["group"] == "name"}
+    else:
+        known = {e["id"] for e in named_folders}
+        chosen = {i: y for i, y in choices.items() if i in known and valid_year(y)}
+    for e in named_folders:
+        e["ticked"] = e["id"] in chosen
+        if e["ticked"]:
+            y = chosen[e["id"]]
+            folder_moves.append({"kind": "folder", "id": e["id"], "name": e["name"], "from": lib, "to": f"{lib}/{y}",
+                                 "year": y, "why": e["why"] if y == e["year"] else "the year you chose",
+                                 "files": e["files"], "size": e["size"]})
 
     for it in loose:
         if is_junk(it.get("name", "")):
@@ -241,16 +265,15 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE)
     return {"library": lib, "library_id": lib_id, "phone": phone,
             "folders": sorted(folder_moves, key=lambda m: (m["year"], m["name"].lower())),
             "moves": sorted(file_moves, key=lambda m: (m["to"].lower(), m["name"].lower())),
-            "left": left, "emptied": emptied}
+            "named": named_folders, "emptied": emptied}
 
 
 def summary(p):
-    years = Counter(m["year"] for m in p["folders"]) + Counter(m["year"] for m in p["moves"])
-    return {"library": p["library"], "folders": len(p["folders"]), "folder_files": sum(m["files"] for m in p["folders"]),
-            "moves": len(p["moves"]), "bytes": sum(m["size"] for m in p["folders"]) + sum(m["size"] for m in p["moves"]),
-            "years": dict(sorted(years.items())), "left": p["left"], "emptied": len(p["emptied"]),
-            "undated": sum(1 for m in p["moves"] if m["year"] == "Undated"),
-            "examples": [f"{m['name']} → {m['year']}" for m in p["folders"][:6]], "phone": p["phone"]}
+    years = Counter(m["year"] for m in p["moves"])
+    return {"library": p["library"],
+            "named": [{k: e[k] for k in ("id", "name", "files", "group", "year", "why", "ticked")} for e in p["named"]],
+            "moves": len(p["moves"]), "years": dict(sorted(years.items())), "emptied": len(p["emptied"]),
+            "undated": years.get("Undated", 0), "phone": p["phone"]}
 
 
 def write_report(p):
@@ -270,7 +293,8 @@ def write_report(p):
                       for m in ms[:300])
         + (f"<br>…and {len(ms) - 300:,} more (see the CSV)" if len(ms) > 300 else "")
         + "</details></td></tr>" for d, ms in sorted(by_dest.items(), key=lambda kv: kv[0].lower()))
-    lrows = "".join(f"<tr><td>{e(x['path'])}</td><td>{x['files']:,}</td><td>{e(x['why'])}</td></tr>" for x in p["left"])
+    lrows = "".join(f"<tr><td>{e(x['path'])}</td><td>{x['files']:,}</td><td>{e(x['why'])}</td></tr>"
+                    for x in p["named"] if not x["ticked"])
     page = f"""<!doctype html><meta charset=utf-8><title>Organise by year</title>
 <style>body{{font:15px system-ui,sans-serif;margin:24px;max-width:1100px;color:#222}}
 table{{border-collapse:collapse;width:100%;margin-bottom:24px}} td,th{{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}}
@@ -281,7 +305,7 @@ th{{background:#f4f4f4}} summary{{cursor:pointer;color:#555}}</style>
 <table><tr><th>Folder</th><th>Moves to</th><th>Files</th><th>Year from</th></tr>{frows or "<tr><td colspan=4>None.</td></tr>"}</table>
 <h2>Phone folders and loose photos, filed photo by photo ({len(p['moves']):,})</h2>
 <table><tr><th>Moves to</th><th>Files</th><th>Year from</th></tr>{mrows or "<tr><td colspan=3>None.</td></tr>"}</table>
-<h2>Left where they are ({len(p['left']):,})</h2>
+<h2>Named folders left where they are ({sum(1 for x in p['named'] if not x['ticked']):,})</h2>
 <table><tr><th>Folder</th><th>Files</th><th>Why</th></tr>{lrows or "<tr><td colspan=3>None.</td></tr>"}</table>"""
     with open(REPORT, "w", encoding="utf-8") as f:
         f.write(page)

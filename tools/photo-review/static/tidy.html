@@ -160,8 +160,8 @@
   <!-- 4. Organise a library by year -->
   <section class="card" id="org">
     <h2><span class="num">4</span>Organise someone's photos by year</h2>
-    <p class="what">For a library of event and phone folders (like Helen's). A named folder such as
-      <i>Thailand August 2007</i> moves whole into its year: <i>2007/Thailand August 2007</i>. Folders named only
+    <p class="what">For a library of event and phone folders (like Helen's). Named folders you tick move whole into their year, e.g.
+      <i>2007/Thailand August 2007</i>; the plan ticks the ones with a year in their name, and you decide the rest. Folders named only
       with a date (<i>202205_a</i>) and loose photos go photo by photo into <i>2022/Phone</i> and so on, using the
       date each was taken.</p>
     <p class="what"><b>Only once the upload has completely finished.</b> Afterwards, never upload into this
@@ -381,23 +381,49 @@ function showResult(res) {
   }
   if (res.tool === "organise" && res.stage === "checked") {
     const where = s.phone ? `<i>&lt;year&gt;/${esc(s.phone)}</i>` : "their year folders";
-    let h = `<p class="big">In ${esc(s.library)}: <b>${n(s.folders)}</b> named folder${s.folders === 1 ? "" : "s"} (${n(s.folder_files)} files) would move whole into their year, ` +
-      `and <b>${n(s.moves)}</b> phone and loose photo${s.moves === 1 ? "" : "s"} into ${where}.</p>`;
-    if (!s.folders && !s.moves) { box("orgResult", h + `<p class="good">Nothing to organise.</p>` + leftHtml(s)); return; }
-    h += `<p>${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
-      `<p class="muted">Per year: named folders plus phone and loose photos. For example: ${s.examples.map(esc).join("; ")}.` +
-      (s.undated ? ` ${n(s.undated)} photos have no date at all and would go to an "Undated" folder.` : "") +
-      (s.emptied ? ` The ${n(s.emptied)} date-named folders emptied this way go to the recycle bin afterwards.` : "") + `</p>` +
-      leftHtml(s) +
-      `<p>Check the years in the report before going ahead: a folder's year comes from its name, or from its photos' dates if the name has none.</p>` +
-      `<div class="actions">${reportLink("organise")}<button class="primary" id="orgGo">Organise…</button></div>`;
+    const groups = [
+      ["name", "Year in the folder's name", "Events: these move into their year unless you untick them."],
+      ["photos", "No year in the name, but the photos are from one year", "Tick the events (a holiday, a wedding) and leave subjects (a pet, a house) unticked."],
+      ["left", "Photos from several years, or no dates", "These stay where they are. To file one anyway, tick it and type its year."],
+    ];
+    let h = `<p class="big">In ${esc(s.library)}: <b>${n(s.named.length)}</b> named folder${s.named.length === 1 ? "" : "s"}, ` +
+      `and <b>${n(s.moves)}</b> phone and loose photo${s.moves === 1 ? "" : "s"} that would go into ${where}.</p>`;
+    if (!s.named.length && !s.moves) { box("orgResult", h + `<p class="good">Nothing to organise.</p>`); return; }
+    for (const [g, title, hint] of groups) {
+      const rows = s.named.filter((e) => e.group === g);
+      if (!rows.length) continue;
+      h += `<h3 style="margin:16px 0 2px;font-size:15px">${esc(title)} (${n(rows.length)})</h3><p class="muted" style="margin:0 0 6px">${esc(hint)}</p>` +
+        `<table><tr><th></th><th>Folder</th><th>Year</th><th class="n">Files</th><th>Why</th></tr>` +
+        rows.map((e) => `<tr><td><input type="checkbox" class="orgTick" data-id="${esc(e.id)}"${e.ticked ? " checked" : ""}></td>` +
+          `<td>${esc(e.name)}</td><td><input type="text" class="orgYear" data-id="${esc(e.id)}" value="${esc(e.year)}" maxlength="4" style="width:64px;min-width:0" placeholder="year"></td>` +
+          `<td class="n">${n(e.files)}</td><td class="muted">${esc(e.why)}</td></tr>`).join("") + `</table>`;
+    }
+    if (s.moves) h += `<p style="margin-top:14px">Phone and loose photos per year: ${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
+      `<p class="muted">${s.undated ? `${n(s.undated)} have no date at all and would go to an "Undated" folder. ` : ""}` +
+      (s.emptied ? `The ${n(s.emptied)} date-named folders emptied this way go to the recycle bin afterwards.` : "") + `</p>`;
+    h += `<div class="actions">${reportLink("organise")}<button class="primary" id="orgGo">Organise…</button></div>`;
     box("orgResult", h);
+    document.querySelectorAll(".orgYear").forEach((inp) => inp.oninput = () => {
+      const tick = document.querySelector(`.orgTick[data-id="${CSS.escape(inp.dataset.id)}"]`);
+      if (/^(19|20)\d\d$/.test(inp.value.trim())) tick.checked = true;
+    });
     $("orgGo").onclick = async () => {
+      const picked = [], bad = [];
+      document.querySelectorAll(".orgTick:checked").forEach((t) => {
+        const y = document.querySelector(`.orgYear[data-id="${CSS.escape(t.dataset.id)}"]`).value.trim();
+        const e = s.named.find((x) => x.id === t.dataset.id);
+        if (/^(19|20)\d\d$/.test(y) && +y <= new Date().getFullYear()) picked.push({ id: t.dataset.id, year: y, name: e.name });
+        else bad.push(e.name);
+      });
+      if (bad.length) { alert("Type a year (like 2007) for: " + bad.join(", ")); return; }
+      if (!picked.length && !s.moves) { alert("Nothing is ticked."); return; }
+      const list = picked.slice(0, 12).map((p) => `${esc(p.name)} → ${esc(p.year)}`).join("<br>") + (picked.length > 12 ? `<br>…and ${n(picked.length - 12)} more` : "");
       const ok = await confirmBox(`Organise ${esc(s.library)} by year?`,
-        `<p>${n(s.folders)} folders and ${n(s.moves)} photos will move into year folders as shown in the report. ` +
-        `No photo is changed, and nothing is deleted except the emptied date-named folders, which go to the recycle bin.</p>` +
+        `<p>${n(picked.length)} named folder${picked.length === 1 ? "" : "s"} will move whole into their year, and ${n(s.moves)} phone and loose photos into ${where}. ` +
+        `Unticked folders stay where they are. No photo is changed, and nothing is deleted except the emptied date-named folders, which go to the recycle bin.</p>` +
+        (picked.length ? `<p class="muted">${list}</p>` : "") +
         `<p class="muted">Afterwards, don't upload into this folder with rclone again.</p>`, "Yes, organise", false);
-      if (ok) start("/api/tool/organise/move", {});
+      if (ok) start("/api/tool/organise/move", { folders: picked.map(({ id, year }) => ({ id, year })) });
     };
   }
   if (res.tool === "organise" && res.stage === "moved") {
@@ -449,11 +475,6 @@ function showResult(res) {
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either repaired completely or not touched. Run the check again to carry on.</p>` : "") +
       `<p class="muted">Run the check again to confirm.</p>`);
   }
-}
-function leftHtml(s) {
-  if (!s.left || !s.left.length) return "";
-  return `<p class="muted">Left where they are, for you to decide (add a year to the folder's name and plan again to have it moved): ` +
-    s.left.map((x) => `${esc(x.path.split("/").pop())} (${n(x.files)} files: ${esc(x.why)})`).join("; ") + `</p>`;
 }
 function partialHtml(s) {
   if (!s.partial || !s.partial.length) return "";
