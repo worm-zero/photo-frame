@@ -84,7 +84,8 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
     pending = store.pending_rotations()
     by_year = Counter(p["year"] for p in pending)
     skipped = store.query("SELECT apply_note, COUNT(*) AS n FROM photos WHERE apply_note LIKE 'Skipped%' "
-                          "OR apply_note LIKE 'Failed%' GROUP BY apply_note ORDER BY n DESC")
+                          "OR apply_note LIKE 'Failed%' OR apply_note LIKE 'Repaired: details put back%' "
+                          "GROUP BY apply_note ORDER BY n DESC")
     not_jpeg = store.query(
         "SELECT COUNT(*) AS n FROM photos WHERE user_rot IS NOT NULL AND user_rot != applied_rot "
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
