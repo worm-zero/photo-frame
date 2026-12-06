@@ -47,7 +47,9 @@ under the results and confirm. A progress bar shows how far a job has got.
 4. **Organise someone's photos by year.** For a library of event and phone folders (Helen's): named
    folders move whole into their year (*2007/Thailand August 2007*), date-named folders (*202205_a*)
    and loose photos go into *2022/Phone* and so on. Only once the upload has completely finished,
-   and never upload into that library with rclone again afterwards: it would put the old layout back.
+   and never upload into that library with rclone again afterwards: it would bring back the old
+   folders and a second copy of every photo. Only the named folders you tick move; plan again
+   at any time to retry failures or tick more.
 5. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
 
 After moving or deleting, press **Update the photo list** so the gallery catches up.

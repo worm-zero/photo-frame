@@ -18,8 +18,10 @@ a file. Run it from the Tidy up page.
 
 import csv
 import html
+import json
 import os
 import re
+import time
 from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 
@@ -32,13 +34,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data")
 REPORT = os.path.join(DATA, "organise.html")
 PLAN_CSV = os.path.join(DATA, "organise-plan.csv")
+STARTED = "organised.json"  # libraries this step has already started organising
+PROTECTED = ("andy's photos",)  # never offered, whatever its layout (data/config.json can add more)
 DEFAULT_LIBRARY = "Pictures/Helen's Photos"
 PHONE = "Phone"
 
 YEAR_FOLDER = re.compile(r"(19|20)\d\d")
 # Names that are only a date code: 202205_a, 2022-05, 20220501, 2022_05_01 b …
 DATE_CODE = re.compile(r"((19|20)\d\d)[-_. ]?(0[1-9]|1[0-2])([-_. ]?(0[1-9]|[12]\d|3[01]))?([-_ ]?[a-z])?", re.I)
-YEAR_IN_NAME = re.compile(r"(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)")
+YEAR_IN_NAME = re.compile(r"(?<!\d)(19\d\d|20[0-4]\d)(?!\d)")
 EIGHT_DIGITS = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 MONTH_YY = re.compile(r"(?<![a-z])(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*'?(\d{2})$", re.I)
 ONE_YEAR_SHARE = 0.75  # a folder without a year in its name goes by its photos' year if this many agree
@@ -46,7 +50,7 @@ MIN_DATED = 5          # ...and at least this many are dated (or all of them, in
 SETTLE = 60 * 60       # refuse if anything in the library arrived in the last hour (still uploading?)
 
 
-def _plausible(y: int, earliest: int = 1950) -> bool:
+def _plausible(y: int, earliest: int = 1900) -> bool:
     return earliest <= y <= date.today().year
 
 
@@ -86,10 +90,40 @@ def taken_year(item: dict):
 
 
 def valid_year(y) -> bool:
-    return isinstance(y, str) and bool(YEAR_FOLDER.fullmatch(y)) and _plausible(int(y))
+    """A year you can file a folder under: 1900 to this year (old scans can be early)."""
+    return isinstance(y, str) and bool(YEAR_FOLDER.fullmatch(y)) and _plausible(int(y), 1900)
 
 
-def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE, choices=None):
+def started(data_dir: str) -> set:
+    try:
+        with open(os.path.join(data_dir, STARTED), encoding="utf-8") as f:
+            return set(json.load(f))
+    except (OSError, ValueError):
+        return set()
+
+
+def mark_started(data_dir: str, lib_id: str):
+    ids = started(data_dir) | {lib_id}
+    tmp = os.path.join(data_dir, STARTED + ".part")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(sorted(ids), f)
+        os.replace(tmp, os.path.join(data_dir, STARTED))
+    except OSError:
+        pass
+
+
+def _protected(data_dir: str) -> set:
+    names = set(PROTECTED)
+    try:
+        with open(os.path.join(data_dir, "config.json"), encoding="utf-8") as f:
+            names |= {n.lower() for n in json.load(f).get("protected_libraries", [])}
+    except (OSError, ValueError, AttributeError):
+        pass
+    return names
+
+
+def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE, choices=None, data_dir=None):
     """choices: {folder id: year} for the named folders you ticked; None means the
     suggestion (only folders with a year in their name)."""
     chain_cache, path_cache = {}, {}
@@ -119,22 +153,32 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
     if (lib_id == pics_id or folders[lib_id][1] != pics_id or not PERSON_RE.search(folders[lib_id][0])
             or folders[lib_id][0].lower() in CLEAN):
         raise Refusal("Choose a person's photos folder directly inside Pictures, named like \"Helen's Photos\".")
+    data_dir = data_dir or DATA
+    if folders[lib_id][0].lower() in _protected(data_dir):
+        raise Refusal(f"{lib} is already organised by year, so this step isn't for it.")
     sort_sources = {f"{pics_path}/{s.split('/', 1)[1]}".lower() for s in DEFAULT_SOURCES}
     if any(path_of(f).lower() in sort_sources for f in folders if lib_id in chain_of(f)):
         raise Refusal(f"{lib} is where the phone photos are sorted to, so it's already organised by year.")
     top = {f: folders[f][0] for f in folders if folders[f][1] == lib_id}
     year_folders = sum(1 for name in top.values() if YEAR_FOLDER.fullmatch(name))
-    if year_folders >= 5 and year_folders >= len(top) - year_folders:
-        raise Refusal(f"{lib} already looks organised by year ({year_folders} year folders), so this step isn't "
-                      "needed. To file new phone photos into its year folders, use step 3.")
+    # A library that already has year folders it didn't get from this step is organised
+    # some other way: leave it. One this step has started on can always be planned again
+    # (to retry failures, or tick more folders later).
+    if year_folders >= 5 and lib_id not in started(data_dir):
+        raise Refusal(f"{lib} already has {year_folders} year folders, so this step isn't for it. "
+                      "To file new phone photos into its year folders, use step 3.")
     # Still uploading? Wait until nothing has arrived for a while.
-    newest = max((it.get("createdDateTime") or "" for it in items
-                  if lib_id in chain_of((it.get("parentReference") or {}).get("id"))), default="")
-    if newest:
-        try:
-            age = (datetime.now(timezone.utc) - datetime.fromisoformat(newest.replace("Z", "+00:00"))).total_seconds()
-        except ValueError:
-            age = SETTLE
+    ages = []
+    for it in items:
+        if lib_id in chain_of((it.get("parentReference") or {}).get("id")) and it.get("createdDateTime"):
+            try:
+                created = datetime.fromisoformat(it["createdDateTime"].replace("Z", "+00:00"))
+                ages.append((datetime.now(timezone.utc) - created).total_seconds())
+            except (ValueError, TypeError):
+                pass
+    upload_checked = bool(ages)
+    if ages:
+        age = min(ages)
         if age < SETTLE:
             mins = int(age // 60)
             ago = "under a minute" if mins < 1 else f"{mins} minute{'s' if mins != 1 else ''}"
@@ -219,7 +263,7 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
         elif photos_say and not named:
             group, year, why = "photos", photos_say, f"{top_n:,} of {len(files):,} photos are from {photos_say}"
         else:
-            group, year = "left", named or top_year
+            group, year = "left", named or ""  # no year filled in: you type one if you tick it
             if named:
                 why = f"its name suggests {named} but its photos say {top_year or 'otherwise'}"
             elif len(years) > 1:
@@ -251,6 +295,10 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
         file_moves.append({"id": it["id"], "name": it.get("name", ""), "from": lib, "to": dest,
                            "why": how, "size": it.get("size") or 0, "year": year})
 
+    # A ticked folder called "Phone" mustn't merge with the phone folder made in its year.
+    if phone:
+        for m in folder_moves:
+            existing[m["to"].lower()].add(phone.split("/")[0].lower())
     # Name clashes in the destination get " (2)" etc.; folders first, then files.
     for m in sorted(folder_moves, key=lambda m: (m["to"].lower(), m["name"].lower())) + \
             sorted(file_moves, key=lambda m: (m["to"].lower(), m["name"].lower())):
@@ -262,7 +310,7 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
         taken.add(new.lower())
         m["new_name"] = new
 
-    return {"library": lib, "library_id": lib_id, "phone": phone,
+    return {"library": lib, "library_id": lib_id, "phone": phone, "upload_checked": upload_checked,
             "folders": sorted(folder_moves, key=lambda m: (m["year"], m["name"].lower())),
             "moves": sorted(file_moves, key=lambda m: (m["to"].lower(), m["name"].lower())),
             "named": named_folders, "emptied": emptied}
@@ -273,7 +321,7 @@ def summary(p):
     return {"library": p["library"],
             "named": [{k: e[k] for k in ("id", "name", "files", "group", "year", "why", "ticked")} for e in p["named"]],
             "moves": len(p["moves"]), "years": dict(sorted(years.items())), "emptied": len(p["emptied"]),
-            "undated": years.get("Undated", 0), "phone": p["phone"]}
+            "undated": years.get("Undated", 0), "phone": p["phone"], "upload_checked": p["upload_checked"]}
 
 
 def write_report(p):
@@ -333,6 +381,8 @@ def carry_out(od, root_id, folders, p, progress):
     maker = FolderMaker(od, root_id, folders, path_of)
     fdone = ffailed = 0
     failures, stopped = [], False
+    folder_log = os.path.join(DATA, f"moved-folders-{time.strftime('%Y%m%d-%H%M%S')}.csv")
+    rows = []
 
     def move_folder(m):
         body = {"parentReference": {"id": maker.get(m["to"])}}
@@ -348,11 +398,21 @@ def carry_out(od, root_id, folders, p, progress):
         status, why = res if res else (None, "")
         if err is None and status in (200, 201):
             fdone += 1
+            rows.append([f"{m['from']}/{m['name']}", f"{m['to']}/{m['new_name']}", "ok"])
         else:
             ffailed += 1
             failures.append(f"{m['name']}: {err or status}{' - ' + why if why else ''}")
+            rows.append([f"{m['from']}/{m['name']}", f"{m['to']}/{m['new_name']}", f"failed ({failures[-1]})"])
         report(f"Moving named folders… {i:,} of {len(p['folders']):,}", i, len(p["folders"]))
 
+    if rows:
+        try:
+            with open(folder_log, "w", encoding="utf-8-sig", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["Folder was", "Folder now", "Result"])
+                w.writerows(rows)
+        except OSError:
+            folder_log = ""
     r = {"done": 0, "failed": 0, "log": "", "stopped": False}
     if not stopped and p["moves"]:
         r = move_files(od, root_id, folders, p["moves"], progress)
@@ -372,6 +432,7 @@ def carry_out(od, root_id, folders, p, progress):
                 pass
 
     return {"folders_done": fdone, "folders_failed": ffailed, "failures": failures[:20],
+            "folder_log": folder_log if rows else "",
             "done": r["done"], "failed": r["failed"], "log": r["log"], "stopped": stopped, "recycled": recycled}
 
 

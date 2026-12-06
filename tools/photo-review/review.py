@@ -295,7 +295,9 @@ STALE = ("Please run the check again first: the last one has expired (after 30 m
 
 def _fresh_plan(tool):
     state = tools_state.get(tool)
-    if not state or time.time() - state["at"] > PLAN_LIFETIME:
+    # Organising takes a while to decide (and is re-checked in full before moving anyway).
+    lifetime = 4 * 3600 if tool == "organise" else PLAN_LIFETIME
+    if not state or time.time() - state["at"] > lifetime:
         return None
     return state
 
@@ -504,10 +506,9 @@ def api_tool_organise():
     def work(progress):
         root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
         progress("Working out the year of each folder and photo…")
-        p = organise.plan(root_id, pics_id, folders, items, library, phone)
+        p = organise.plan(root_id, pics_id, folders, items, library, phone, data_dir=DATA)
         organise.write_report(p)
         tools_state["organise"] = {"at": time.time(), "plan": p, "options": (library, phone)}
-        tools_state["organise"]["plan_named"] = {e["id"] for e in p["named"]}
         return {"tool": "organise", "stage": "checked", "summary": organise.summary(p)}
 
     return jsonify(started=run_job("Planning the organising", work))
@@ -520,22 +521,32 @@ def api_tool_organise_move():
         return jsonify(error=STALE), 400
     body = request.get_json(silent=True) or {}
     # The named folders you ticked, each with its year (only folders from this plan).
-    choices = {}
+    names = {e["id"]: e["name"] for e in state["plan"]["named"]}
+    choices, bad = {}, []
     for c in body.get("folders") or []:
-        if isinstance(c, dict) and c.get("id") in state["plan_named"] and organise.valid_year(str(c.get("year", ""))):
-            choices[c["id"]] = str(c["year"])
+        fid = c.get("id") if isinstance(c, dict) else None
+        if not isinstance(fid, str) or fid not in names:
+            bad.append("a folder that isn't in this plan")
+        elif not organise.valid_year(str(c.get("year", "")).strip()):
+            bad.append(f"{names[fid]} (year \"{c.get('year', '')}\")")
+        else:
+            choices[fid] = str(c["year"]).strip()
+    if bad:
+        return jsonify(error="Nothing was moved. These need a year between 1900 and this year: " + "; ".join(bad[:10])), 400
 
     def work(progress):
         library, phone = state["options"]
         root_id, pics_id, folders, items = duplicates.list_drive(
             od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
-        fresh = organise.plan(root_id, pics_id, folders, items, library, phone, choices)
+        fresh = organise.plan(root_id, pics_id, folders, items, library, phone, choices, data_dir=DATA)
         old = state["plan"]
         # Only what you approved, and only if it would still go to the same place.
         ok_files = {(m["id"], m["to"].lower()) for m in old["moves"]}
         go = dict(fresh)
         go["moves"] = [m for m in fresh["moves"] if (m["id"], m["to"].lower()) in ok_files]
         go["emptied"] = [f for f in fresh["emptied"] if f in set(old["emptied"])]
+        organise.mark_started(DATA, fresh["library_id"])  # so it can be planned again to retry or tick more
+        organise.write_report(go)
         r = organise.carry_out(od, root_id, folders, go, progress)
         r["skipped"] = (len(choices) - len(go["folders"])) + (len(ok_files) - len(go["moves"]))
         _changed()

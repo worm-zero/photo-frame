@@ -165,7 +165,7 @@
       with a date (<i>202205_a</i>) and loose photos go photo by photo into <i>2022/Phone</i> and so on, using the
       date each was taken.</p>
     <p class="what"><b>Only once the upload has completely finished.</b> Afterwards, never upload into this
-      folder with rclone again: it would bring the old folders back alongside the new year folders.</p>
+      folder with rclone again: it would bring back the old folders and a second copy of every photo.</p>
     <div class="field">
       <label for="orgLib">Whose photos</label>
       <input type="text" id="orgLib" value="Pictures/Helen's Photos">
@@ -176,6 +176,7 @@
       <input type="text" id="orgPhone" value="Phone" style="min-width:160px">
       <div class="hint">A folder inside each year. Leave empty to put them straight into the year folder.</div>
     </div>
+    <div class="field"><label style="font-weight:400"><input type="checkbox" id="orgDone"> The upload into this folder has completely finished</label></div>
     <div class="actions"><button class="primary" data-run="org">Plan the organising</button></div>
     <div class="result" id="orgResult"></div>
   </section>
@@ -208,6 +209,8 @@ const n = (x) => (x || 0).toLocaleString("en-GB");
 const size = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : Math.round(b / 1024 ** 2) + " MB";
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 let status = {}, polling = null, lastResultKey = null, busy = false;
+let orgSaved = {};
+try { orgSaved = JSON.parse(localStorage.getItem("orgTicks") || "{}") || {}; } catch (e) {}
 
 async function api(path, body) {
   const opts = body === undefined ? {} :
@@ -292,6 +295,7 @@ document.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => {
   }
   if (t === "org") {
     if (!$("orgLib").value.trim()) { alert("Type or choose whose photos to organise first."); return; }
+    if (!$("orgDone").checked) { alert("Wait until the upload has completely finished, then tick the box to say so."); return; }
     try { localStorage.setItem("orgLib", $("orgLib").value.trim()); localStorage.setItem("orgPhone", $("orgPhone").value); } catch (e) {}
     start("/api/tool/organise", { library: $("orgLib").value.trim(), phone: $("orgPhone").value });
   }
@@ -393,36 +397,53 @@ function showResult(res) {
       const rows = s.named.filter((e) => e.group === g);
       if (!rows.length) continue;
       h += `<h3 style="margin:16px 0 2px;font-size:15px">${esc(title)} (${n(rows.length)})</h3><p class="muted" style="margin:0 0 6px">${esc(hint)}</p>` +
-        `<table><tr><th></th><th>Folder</th><th>Year</th><th class="n">Files</th><th>Why</th></tr>` +
-        rows.map((e) => `<tr><td><input type="checkbox" class="orgTick" data-id="${esc(e.id)}"${e.ticked ? " checked" : ""}></td>` +
-          `<td>${esc(e.name)}</td><td><input type="text" class="orgYear" data-id="${esc(e.id)}" value="${esc(e.year)}" maxlength="4" style="width:64px;min-width:0" placeholder="year"></td>` +
-          `<td class="n">${n(e.files)}</td><td class="muted">${esc(e.why)}</td></tr>`).join("") + `</table>`;
+        `<div style="overflow-x:auto"><table><tr><th></th><th>Folder</th><th>Year</th><th class="n">Files</th><th>Why</th></tr>` +
+        rows.map((e) => {
+          const saved = orgSaved[e.id];
+          const ticked = saved ? saved.t : e.ticked, year = saved && saved.y ? saved.y : e.year;
+          return `<tr><td><input type="checkbox" class="orgTick" id="ot_${esc(e.id)}" data-id="${esc(e.id)}"${ticked ? " checked" : ""}></td>` +
+            `<td><label for="ot_${esc(e.id)}" style="font-weight:400;cursor:pointer">${esc(e.name)}</label></td>` +
+            `<td><input type="text" class="orgYear" data-id="${esc(e.id)}" value="${esc(year)}" maxlength="4" inputmode="numeric" style="width:64px;min-width:0" placeholder="year"></td>` +
+            `<td class="n">${n(e.files)}</td><td class="muted">${esc(e.why)}</td></tr>`;
+        }).join("") + `</table></div>`;
     }
     if (s.moves) h += `<p style="margin-top:14px">Phone and loose photos per year: ${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
       `<p class="muted">${s.undated ? `${n(s.undated)} have no date at all and would go to an "Undated" folder. ` : ""}` +
       (s.emptied ? `The ${n(s.emptied)} date-named folders emptied this way go to the recycle bin afterwards.` : "") + `</p>`;
-    h += `<div class="actions">${reportLink("organise")}<button class="primary" id="orgGo">Organise…</button></div>`;
+    if (!s.upload_checked) h += `<p class="bad">The tool couldn't confirm from OneDrive when the photos arrived, so make sure the upload really has finished.</p>`;
+    h += `<p id="orgCount" class="muted"></p><div class="actions">${reportLink("organise")}<button class="primary" id="orgGo">Organise…</button></div>`;
     box("orgResult", h);
+    const yearOk = (y) => /^(19|20)\d\d$/.test(y) && +y <= new Date().getFullYear();
+    const remember = () => {
+      document.querySelectorAll(".orgTick").forEach((t) => {
+        orgSaved[t.dataset.id] = { t: t.checked, y: document.querySelector(`.orgYear[data-id="${CSS.escape(t.dataset.id)}"]`).value.trim() };
+      });
+      try { localStorage.setItem("orgTicks", JSON.stringify(orgSaved)); } catch (e) {}
+      const k = document.querySelectorAll(".orgTick:checked").length;
+      $("orgCount").textContent = `${n(k)} named folder${k === 1 ? "" : "s"} ticked to move. Your ticks are remembered if you plan again.`;
+    };
+    document.querySelectorAll(".orgTick").forEach((t) => t.onchange = remember);
     document.querySelectorAll(".orgYear").forEach((inp) => inp.oninput = () => {
-      const tick = document.querySelector(`.orgTick[data-id="${CSS.escape(inp.dataset.id)}"]`);
-      if (/^(19|20)\d\d$/.test(inp.value.trim())) tick.checked = true;
+      if (yearOk(inp.value.trim())) document.querySelector(`.orgTick[data-id="${CSS.escape(inp.dataset.id)}"]`).checked = true;
+      remember();
     });
+    remember();
     $("orgGo").onclick = async () => {
       const picked = [], bad = [];
       document.querySelectorAll(".orgTick:checked").forEach((t) => {
         const y = document.querySelector(`.orgYear[data-id="${CSS.escape(t.dataset.id)}"]`).value.trim();
         const e = s.named.find((x) => x.id === t.dataset.id);
-        if (/^(19|20)\d\d$/.test(y) && +y <= new Date().getFullYear()) picked.push({ id: t.dataset.id, year: y, name: e.name });
+        if (yearOk(y)) picked.push({ id: t.dataset.id, year: y, name: e.name });
         else bad.push(e.name);
       });
-      if (bad.length) { alert("Type a year (like 2007) for: " + bad.join(", ")); return; }
+      if (bad.length) { alert("Type a year between 1900 and this year (like 2007) for: " + bad.join(", ")); return; }
       if (!picked.length && !s.moves) { alert("Nothing is ticked."); return; }
       const list = picked.slice(0, 12).map((p) => `${esc(p.name)} → ${esc(p.year)}`).join("<br>") + (picked.length > 12 ? `<br>…and ${n(picked.length - 12)} more` : "");
       const ok = await confirmBox(`Organise ${esc(s.library)} by year?`,
         `<p>${n(picked.length)} named folder${picked.length === 1 ? "" : "s"} will move whole into their year, and ${n(s.moves)} phone and loose photos into ${where}. ` +
         `Unticked folders stay where they are. No photo is changed, and nothing is deleted except the emptied date-named folders, which go to the recycle bin.</p>` +
         (picked.length ? `<p class="muted">${list}</p>` : "") +
-        `<p class="muted">Afterwards, don't upload into this folder with rclone again.</p>`, "Yes, organise", false);
+        `<p class="muted">Afterwards, don't upload into this folder with rclone again: it would bring back the old folders and a second copy of every photo.</p>`, "Yes, organise", false);
       if (ok) start("/api/tool/organise/move", { folders: picked.map(({ id, year }) => ({ id, year })) });
     };
   }
@@ -434,7 +455,9 @@ function showResult(res) {
       (s.recycled ? `<p class="muted">${n(s.recycled)} emptied date-named folders moved to the recycle bin.</p>` : "") +
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each item was either moved completely or not at all: plan again and carry on.</p>` : "") +
       (s.skipped ? `<p class="muted">${n(s.skipped)} left alone because something changed in OneDrive since the plan.</p>` : "") +
-      (s.log ? `<p class="muted">A log of the photo moves is in ${esc(s.log)}.</p>` : "") + updateHint);
+      (s.folder_log ? `<p class="muted">A log of the folder moves is in ${esc(s.folder_log)}.</p>` : "") +
+      (s.log ? `<p class="muted">A log of the photo moves is in ${esc(s.log)}.</p>` : "") +
+      `<p class="muted">You can plan again at any time to retry anything that failed, or to tick more folders.</p>` + updateHint);
   }
   if (res.tool === "verify") {
     let h = s.all_good ? `<p class="big good">All good: all ${n(s.checked)} turned photos are confirmed in OneDrive, and nothing is waiting.</p>`
@@ -495,7 +518,7 @@ async function refreshStatus() {
   }
   busy = !!status.job;
   $("who").textContent = status.signed_in ? "Signed in to OneDrive" : "Not signed in — sign in on the Turn & hide page";
-  document.querySelectorAll("[data-run], #rescanBtn, #dupGo, #rehGo, #srtGo").forEach((b) => b.disabled = busy || !status.signed_in);
+  document.querySelectorAll("[data-run], #rescanBtn, #dupGo, #rehGo, #srtGo, #orgGo").forEach((b) => b.disabled = busy || !status.signed_in);
 
   const p = $("progress");
   if (busy) {
