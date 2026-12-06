@@ -382,7 +382,7 @@ function showResult(res) {
     box("verResult", `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} photo${s.done === 1 ? "" : "s"} repaired.</p>` +
       (s.changed ? `<p class="muted">${n(s.changed)} had been edited since, so they were left alone.</p>` : "") +
       (s.mismatch ? `<p class="muted">${n(s.mismatch)} were left alone because the earlier copy didn't match what was expected, so repairing could have turned them the wrong way.</p>` : "") +
-      (s.cant_turn ? `<p>${n(s.cant_turn)} had their details put back but couldn't be turned safely: turn those in the Photos app (they're listed as needing a turn).</p>` : "") +
+      (s.cant_turn ? `<p>${n(s.cant_turn)} had their details put back but couldn't be turned safely, so they're back the way they were before you turned them. Turn those in the Photos app (Windows): they're listed in the check below as "couldn't be turned safely".</p>` : "") +
       (s.gone ? `<p class="muted">${n(s.gone)} are no longer in OneDrive.</p>` : "") +
       (s.failed ? `<p class="bad">${n(s.failed)} couldn't be repaired this time; run the check again and repair again.</p>` : "") +
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either repaired completely or not touched. Run the check again to carry on.</p>` : "") +
