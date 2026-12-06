@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import webbrowser
 from collections import Counter, defaultdict
@@ -31,7 +32,7 @@ from urllib.parse import quote
 
 import requests
 
-from duplicates import CLEAN, YEAR, Refusal, is_tempish, under, file_key, gb, is_junk, list_drive, say
+from duplicates import CLEAN, YEAR, Refusal, is_tempish, parallel, under, file_key, gb, is_junk, list_drive, say
 from onedrive import NotSignedIn, OneDrive, q
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -241,13 +242,18 @@ class FolderMaker:
     def __init__(self, od, root_id, folders, path_of):
         self.od, self.root_id = od, root_id
         self.by_path = {path_of(f).lower(): f for f in folders if f != root_id}
+        self.lock = threading.RLock()  # several moves at once must not create a folder twice
 
     def get(self, path: str) -> str:
+        with self.lock:
+            return self._get(path)
+
+    def _get(self, path: str) -> str:
         key = path.lower()
         if key in self.by_path:
             return self.by_path[key]
         parent_path, _, name = path.rpartition("/")
-        parent_id = self.get(parent_path) if parent_path else self.root_id
+        parent_id = self._get(parent_path) if parent_path else self.root_id
         r = self.od.request("POST", f"/me/drive/items/{q(parent_id)}/children",
                             json={"name": name, "folder": {}, "@microsoft.graph.conflictBehavior": "fail"})
         if r.status_code == 409:
@@ -271,29 +277,27 @@ def move_files(od, root_id, folders, moves, progress=None):
 
     maker = FolderMaker(od, root_id, folders, path_of)
     log_path = os.path.join(DATA, f"moved-{time.strftime('%Y%m%d-%H%M%S')}.csv")
-    done = failed = 0
+    done = failed = n = 0
     stopped = False
+
+    def move(m):
+        body = {"parentReference": {"id": maker.get(m["to"])}}
+        if m["new_name"] != m["name"]:
+            body["name"] = m["new_name"]
+        return od.request("PATCH", f"/me/drive/items/{q(m['id'])}", json=body).status_code
+
     with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
         w = csv.writer(log)
         w.writerow(["From", "File", "To", "New name", "Result"])
-        for n, m in enumerate(moves, 1):
-            report(f"Moving… {n:,} of {len(moves):,}", n, len(moves))
-            try:
-                dest = maker.get(m["to"])
-                body = {"parentReference": {"id": dest}}
-                if m["new_name"] != m["name"]:
-                    body["name"] = m["new_name"]
-                r = od.request("PATCH", f"/me/drive/items/{q(m['id'])}", json=body)
-                ok = r.status_code in (200, 201)
-                result = "ok" if ok else f"failed ({r.status_code})"
-            except requests.RequestException:
+        for m, status, err in parallel(moves, move):
+            if m is None:
                 stopped = True
                 break
-            except Exception as ex:  # noqa: BLE001
-                ok, result = False, f"failed ({ex})"
-            done, failed = done + ok, failed + (not ok)
-            w.writerow([m["from"], m["name"], m["to"], m["new_name"], result])
+            ok = err is None and status in (200, 201)
+            done, failed, n = done + ok, failed + (not ok), n + 1
+            w.writerow([m["from"], m["name"], m["to"], m["new_name"], "ok" if ok else f"failed ({err or status})"])
             log.flush()
+            report(f"Moving… {n:,} of {len(moves):,}", n, len(moves))
     return {"done": done, "failed": failed, "log": log_path, "stopped": stopped}
 
 

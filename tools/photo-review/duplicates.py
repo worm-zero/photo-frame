@@ -39,6 +39,7 @@ import re
 import sys
 import time
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import requests
 from collections import Counter, defaultdict
@@ -60,6 +61,35 @@ TEMPISH_RE = re.compile(r"(?<![a-z])(" + "|".join(TEMPISH) + r")(?![a-z])")
 
 class Refusal(ValueError):
     """A plain-English reason a tool won't do what was asked."""
+
+
+WORKERS = 6  # OneDrive requests in flight at once: much faster, still well within its limits
+
+
+def parallel(items, work, workers=WORKERS):
+    """Runs work(item) for each item, several at once, yielding (item, result, error) as
+    each finishes. If OneDrive can't be reached at all (after the usual retries), stops
+    starting new ones, reports the ones already under way, and yields a final
+    (None, "stopped", None)."""
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {pool.submit(work, it): it for it in items}
+        handled, stopped = set(), False
+        for fut in as_completed(futures):
+            handled.add(fut)
+            try:
+                yield futures[fut], fut.result(), None
+            except requests.RequestException:
+                stopped = True
+                for f in futures:
+                    f.cancel()
+                break
+            except Exception as e:  # noqa: BLE001
+                yield futures[fut], None, e
+    if stopped:
+        for fut, it in futures.items():  # ones that were already under way when it stopped
+            if fut not in handled and fut.done() and not fut.cancelled() and fut.exception() is None:
+                yield it, fut.result(), None
+        yield None, "stopped", None
 
 
 def is_tempish(name: str) -> bool:
@@ -459,22 +489,31 @@ def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
     todo = [("folder", f["id"], f["path"], "") for f in folders] + \
            [("file", c["id"], c["path"], c.get("kept", "")) for c in clean]
     log_path = os.path.join(DATA, f"deleted-{time.strftime('%Y%m%d-%H%M%S')}.csv")
-    done = failed = 0
+    done = failed = n = 0
     stopped = False
+
+    def delete(item):
+        return od.request("DELETE", f"/me/drive/items/{q(item[1])}").status_code
+
     with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
         w = csv.writer(log)
         w.writerow(["Deleted", "Already filed as", "Result"])
-        for n, (kind, item_id, path, kept) in enumerate(todo, 1):
-            try:
-                r = od.request("DELETE", f"/me/drive/items/{q(item_id)}")
-            except requests.RequestException:
-                stopped = True
+        n_folders = len(folders)
+        # Folders one by one first, then the files several at a time.
+        for batch, workers in ((todo[:n_folders], 1), (todo[n_folders:], WORKERS)):
+            if stopped:
                 break
-            ok = r.status_code in (204, 404)
-            done, failed = done + ok, failed + (not ok)
-            w.writerow([path + ("/" if kind == "folder" else ""), kept, "ok" if ok else f"failed ({r.status_code})"])
-            log.flush()  # so the log is complete even if the window is closed part-way
-            report(f"Moving to the recycle bin… {n:,} of {len(todo):,}", n, len(todo))
+            for item, status, err in parallel(batch, delete, workers):
+                if item is None:
+                    stopped = True
+                    break
+                kind, _, path, kept = item
+                ok = err is None and status in (204, 404)
+                done, failed, n = done + ok, failed + (not ok), n + 1
+                w.writerow([path + ("/" if kind == "folder" else ""), kept,
+                            "ok" if ok else f"failed ({err or status})"])
+                log.flush()  # so the log is complete even if the window is closed part-way
+                report(f"Moving to the recycle bin… {n:,} of {len(todo):,}", n, len(todo))
     return {"done": done, "failed": failed, "stopped": stopped, "log": log_path}
 
 

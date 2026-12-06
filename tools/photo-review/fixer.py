@@ -267,34 +267,38 @@ def find_damaged(store, backup_dir: str) -> dict:
 
 def repair(od: OneDrive, store, backup_dir: str, items: list, progress) -> dict:
     """Puts each photo's original back (from the backups folder) and turns it again with the
-    safe in-place edit, so its details come back exactly."""
-    done = failed = left = 0
-    for n, it in enumerate(items, 1):
-        progress(f"Repairing photo details… {n:,} of {len(items):,}", n, len(items))
+    safe in-place edit, so its details come back exactly. A few at a time."""
+    from duplicates import parallel  # here to avoid a circular import
+
+    def fix(it):
         row = store.query("SELECT * FROM photos WHERE id = ?", (it["id"],))
+        with open(os.path.join(backup_dir, it["backup"]), "rb") as f:
+            original = f.read()
+        rot = row[0]["applied_rot"] if row else 0
         try:
-            with open(os.path.join(backup_dir, it["backup"]), "rb") as f:
-                original = f.read()
-            rot = row[0]["applied_rot"] if row else 0
             try:
-                try:
-                    fixed, old_tag, new_tag = retag_jpeg(original, rot)
-                except CorruptTag:
-                    # Its tag was reset to upright before it was turned, so turn from upright.
-                    fixed, old_tag, new_tag = retag_jpeg(original, 0, force_tag=DEG_TO_TAG[rot % 360])
-                note = f"Repaired: details restored, turned {rot}° (tag {old_tag} → {new_tag})"
-                applied = rot
-            except Unsupported:
-                fixed, note, applied = original, "Repaired: original put back (it can't be turned safely)", 0
-                left += 1
-            od.replace_content(it["id"], fixed)
-            store.mark_applied(it["id"], applied, note)
-            done += 1
-        except requests.RequestException:
+                fixed, old_tag, new_tag = retag_jpeg(original, rot)
+            except CorruptTag:
+                # Its tag was reset to upright before it was turned, so turn from upright.
+                fixed, old_tag, new_tag = retag_jpeg(original, 0, force_tag=DEG_TO_TAG[rot % 360])
+            note, applied, left = f"Repaired: details restored, turned {rot}° (tag {old_tag} → {new_tag})", rot, False
+        except Unsupported:
+            fixed, note, applied, left = original, "Repaired: original put back (it can't be turned safely)", 0, True
+        od.replace_content(it["id"], fixed)
+        store.mark_applied(it["id"], applied, note)
+        return left
+
+    done = failed = left = n = 0
+    for it, was_left, err in parallel(items, fix, workers=4):
+        if it is None:
             return {"done": done, "failed": failed, "left_unturned": left, "stopped": True}
-        except Exception as e:  # noqa: BLE001
-            store.mark_failed(it["id"], f"Repair failed: {e}")
+        n += 1
+        if err is None:
+            done, left = done + 1, left + bool(was_left)
+        else:
+            store.mark_failed(it["id"], f"Repair failed: {err}")
             failed += 1
+        progress(f"Repairing photo details… {n:,} of {len(items):,}", n, len(items))
     return {"done": done, "failed": failed, "left_unturned": left, "stopped": False}
 
 
