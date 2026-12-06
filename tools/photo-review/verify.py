@@ -88,12 +88,12 @@ def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
     not_jpeg = store.query(
         "SELECT COUNT(*) AS n FROM photos WHERE user_rot IS NOT NULL AND user_rot != applied_rot "
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
-    damaged = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0, "checked": 0}
+    damaged = {"wiped": [], "stripped": [], "unchecked": 0, "no_copy": 0, "gone": 0, "bare": 0, "checked": 0}
     if backup_dir is not None:
         damaged = find_damaged(od, store, backup_dir, report)
     return {"damaged": {"wiped": len(damaged["wiped"]), "stripped": len(damaged["stripped"]),
                         "unchecked": damaged["unchecked"], "no_copy": damaged["no_copy"],
-                        "gone": damaged["gone"], "checked": damaged["checked"]},
+                        "gone": damaged["gone"], "bare": damaged["bare"], "checked": damaged["checked"]},
             "damaged_items": damaged["wiped"] + damaged["stripped"],
             "damaged_examples": [d["path"] for d in (damaged["wiped"] + damaged["stripped"])[:10]],
             "checked": len(turned), "ok": ok, "wrong": wrong, "pending": len(pending),

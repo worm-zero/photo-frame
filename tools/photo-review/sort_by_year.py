@@ -84,8 +84,12 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
             raise Refusal(f'"{path_of(root)}" contains your filed year folders, so it can\'t be sorted. '
                              "Choose only dumping folders such as Camera Roll.")
 
+    # Filed year folders: not ones inside a dumping folder like Camera Roll (the phone can
+    # make year folders there) or inside the folders being sorted.
     year_parents = Counter(folders[f][1] for f in folders if pics_id in chain_of(f)
-                           and re.fullmatch(r"(19|20)\d\d", folders[f][0]))
+                           and re.fullmatch(r"(19|20)\d\d", folders[f][0])
+                           and not any(folders[a][0].lower() in CLEAN for a in chain_of(f))
+                           and not any(a in src_folders for a in chain_of(f)))
     all_paths = {path_of(f).lower() for f in folders}
     if base:
         base = base.strip("/")

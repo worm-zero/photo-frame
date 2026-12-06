@@ -151,7 +151,10 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=(), base=Non
             home[d] = max(tally, key=lambda k: (tally[k], tier(k)))
 
     # The folder holding most year folders, e.g. Pictures/Andy's Photos.
-    year_parents = Counter(folders[f][1] for f in folders if in_pictures(f) and re.fullmatch(r"(19|20)\d\d", folders[f][0]))
+    # Filed year folders: not ones inside a dumping folder like Camera Roll (the phone can
+    # make year folders there) or inside the folder being emptied.
+    year_parents = Counter(folders[f][1] for f in folders if in_pictures(f) and re.fullmatch(r"(19|20)\d\d", folders[f][0])
+                           and not is_clean(f) and f not in src_set)
     # Prefer the year folders that sit above the folder being emptied (e.g. Helen's Photos
     # for a folder inside Helen's Photos); otherwise the place with the most year folders.
     pp = path_of(pics_id)

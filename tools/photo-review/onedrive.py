@@ -1,5 +1,6 @@
 """OneDrive access for the review tool: device-code sign-in and Microsoft Graph calls."""
 
+import hashlib
 import json
 import os
 import threading
@@ -153,18 +154,8 @@ class OneDrive:
 
     def replace_content(self, item_id: str, data: bytes, file_info: dict | None = None) -> dict:
         """Replaces a file's contents in place, keeping the same item (and OneDrive's version
-        history). file_info (createdDateTime / lastModifiedDateTime) is kept for big files in
-        the same step; for small ones the caller puts the dates back afterwards."""
-        if len(data) < 4 * 1024 * 1024:
-            r = self.request(
-                "PUT",
-                f"/me/drive/items/{q(item_id)}/content",
-                data=data,
-                headers={"Content-Type": "application/octet-stream"},
-            )
-            r.raise_for_status()
-            return r.json()
-
+        history) and its file dates, all in one step. Copes with dropped connections part-way,
+        and if it can't tell whether the upload finished, checks the file in OneDrive."""
         item = {"@microsoft.graph.conflictBehavior": "replace"}
         dates = {k: v for k, v in (file_info or {}).items() if k in ("createdDateTime", "lastModifiedDateTime") and v}
         if dates:
@@ -173,7 +164,7 @@ class OneDrive:
         session.raise_for_status()
         upload_url = session.json()["uploadUrl"]
         chunk = 320 * 1024 * 10  # must be a multiple of 320 KiB
-        pos, total, r, tries = 0, len(data), None, 0
+        pos, total, tries = 0, len(data), 0
         while pos < total:
             end = min(pos + chunk, total)
             try:
@@ -186,24 +177,45 @@ class OneDrive:
                     nxt = (r.json().get("nextExpectedRanges") or [f"{end}-"])[0]
                     pos, tries = int(nxt.split("-")[0]), 0
                     continue
-                if r.status_code not in (500, 502, 503, 504):
-                    r.raise_for_status()
             except (requests.ConnectionError, requests.Timeout):
-                pass
-            # A blip: ask the session where it got to, and carry on from there.
+                r = None
+            # A blip, or an odd reply (e.g. 416, 404, 409 after a reply went missing): ask the
+            # session where it got to and carry on from there.
             tries += 1
             if tries > 8:
-                raise requests.ConnectionError("Couldn't finish uploading to OneDrive")
+                break
             time.sleep(min(5 * tries, 60))
             try:
                 status = self.s.get(upload_url, timeout=60)
-                if status.status_code == 200:
-                    nxt = (status.json().get("nextExpectedRanges") or [])
-                    if nxt:
-                        pos = int(nxt[0].split("-")[0])
             except requests.RequestException:
-                pass
-        return r.json() if r is not None else {}
+                continue
+            if status.status_code == 200:
+                nxt = status.json().get("nextExpectedRanges") or []
+                if nxt:
+                    pos = int(nxt[0].split("-")[0])
+                    continue
+            if status.status_code == 404 and end >= total:
+                break  # the session is gone after the last piece: it may well have finished
+        # Not sure whether it finished: look at the file itself.
+        if self._has_content(item_id, data):
+            return {}
+        raise requests.ConnectionError("Couldn't finish uploading to OneDrive")
+
+    def _has_content(self, item_id: str, data: bytes) -> bool:
+        """Whether the file in OneDrive is exactly these bytes (by size and SHA-1)."""
+        try:
+            meta = self.get_json(f"/me/drive/items/{q(item_id)}?$select=size,file")
+        except requests.RequestException:
+            return False
+        if meta.get("size") != len(data):
+            return False
+        sha1 = ((meta.get("file") or {}).get("hashes") or {}).get("sha1Hash")
+        if sha1:
+            return sha1.upper() == hashlib.sha1(data).hexdigest().upper()
+        try:  # no fingerprint offered: compare the file itself
+            return self.download(f"/me/drive/items/{q(item_id)}/content") == data
+        except requests.RequestException:
+            return False
 
     def write_text(self, folder: str, name: str, text: str):
         """Saves a small text file at /<folder>/<name> in OneDrive, creating the folder if needed."""

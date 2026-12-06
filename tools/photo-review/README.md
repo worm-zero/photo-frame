@@ -86,5 +86,6 @@ To use it again later, double-click `run.bat`. Close its black window to stop th
 - **Your data:** the `data` folder holds your sign-in, the previews, your choices and the
   backups of your original photos. **Don't delete it**, or the `data\backups` folder inside it:
   after 30 days those backups are the only copies of the originals. To start the review afresh,
-  delete just `data\review.db`. The sign-in (`data\token.json`) gives access to your OneDrive,
+  delete just `data\review.db`, and only after **Check turned photos** reports all good: it
+  holds the record of what was turned, which the check and Repair rely on. The sign-in (`data\token.json`) gives access to your OneDrive,
   so don't copy the `data` folder to other people.

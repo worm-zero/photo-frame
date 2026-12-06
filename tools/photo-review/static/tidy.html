@@ -360,14 +360,15 @@ function showResult(res) {
     if (bad) {
       h += `<p class="bad">${n(bad)} photo${bad === 1 ? "" : "s"} lost some details when turned by an earlier version of this tool ` +
         `(${n(d.wiped)} lost the date taken or location; ${n(d.stripped)} lost other details such as camera settings). ` +
-        `OneDrive kept the originals, so this can be put right.</p>` +
+        `Earlier copies are still available, so this can be put right.</p>` +
         (s.damaged_examples.length ? `<p class="muted">For example: ${s.damaged_examples.slice(0, 5).map(esc).join("; ")}</p>` : "") +
         `<div class="actions"><button class="primary" id="repGo">Repair ${n(bad)} photo${bad === 1 ? "" : "s"}…</button></div>`;
-    } else if (d.checked && !d.unchecked) {
-      h += `<p class="good">All the changed photos that could be compared still have all their details.</p>`;
+    } else if (d.checked - (d.unchecked || 0) - (d.no_copy || 0) - (d.gone || 0) > 0 && !d.unchecked) {
+      h += `<p class="good">All ${n(d.checked - (d.no_copy || 0) - (d.gone || 0))} changed photos that could be compared still have all their details.</p>`;
     }
     if (d.unchecked) h += `<p class="bad">${n(d.unchecked)} couldn't be compared this time, so the check isn't complete. Run it again later.</p>`;
     if (d.no_copy) h += `<p class="muted">${n(d.no_copy)} have no earlier copy left to compare with (OneDrive keeps old versions for about 30 days).</p>`;
+    if (d.bare) h += `<p class="muted">${n(d.bare)} have no date or camera details at all. That's normal for scans and edited pictures; if any of them should have details, the original may no longer be available.</p>`;
     if (d.gone) h += `<p class="muted">${n(d.gone)} are no longer in OneDrive (moved or deleted). Press <b>Update the photo list</b> to tidy that up.</p>`;
     box("verResult", h);
     if ($("repGo")) $("repGo").onclick = async () => {
