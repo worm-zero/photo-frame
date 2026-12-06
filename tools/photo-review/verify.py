@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import piexif
 
+from fixer import find_damaged
 from onedrive import OneDrive, q
 from store import Store
 
@@ -54,7 +55,7 @@ def exif_block(data: bytes):
     return None
 
 
-def run_verify(od: OneDrive, store, progress=None) -> dict:
+def run_verify(od: OneDrive, store, progress=None, backup_dir=None) -> dict:
     """Reads back the rotation tag of every turned photo and summarises what's left.
     progress(message, done, total) is called as it goes."""
     report = progress or (lambda msg, done=None, total=None: print(f"\r  {msg}", end="", flush=True))
@@ -82,7 +83,13 @@ def run_verify(od: OneDrive, store, progress=None) -> dict:
     not_jpeg = store.query(
         "SELECT COUNT(*) AS n FROM photos WHERE user_rot IS NOT NULL AND user_rot != applied_rot "
         "AND NOT (lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg')")[0]["n"]
-    return {"checked": len(turned), "ok": ok, "wrong": wrong, "pending": len(pending),
+    damaged = {"wiped": [], "stripped": [], "moved": []}
+    if backup_dir and os.path.isdir(backup_dir):
+        report("Checking the saved originals…")
+        damaged = find_damaged(store, backup_dir)
+    return {"damaged": {k: len(v) for k, v in damaged.items()},
+            "damaged_examples": [d["path"] for d in (damaged["wiped"] + damaged["stripped"])[:10]],
+            "checked": len(turned), "ok": ok, "wrong": wrong, "pending": len(pending),
             "pending_by_year": dict(sorted(by_year.items())), "notes": [[r["apply_note"], r["n"]] for r in skipped],
             "not_jpeg": not_jpeg, "all_good": not wrong and not pending}
 
@@ -95,7 +102,7 @@ def main():
             config.update(json.load(f))
     od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
     store = Store(os.path.join(DATA, "review.db"))
-    r = run_verify(od, store)
+    r = run_verify(od, store, backup_dir=os.path.join(DATA, "backups"))
     print("\n")
     print(f"Turned and confirmed in OneDrive: {r['ok']:,}")
     print(f"Turned but OneDrive doesn't match: {len(r['wrong']):,}")
@@ -109,6 +116,10 @@ def main():
             print(f"    {n:,} × {note}")
     if r["not_jpeg"]:
         print(f"Photos you turned that can't be fixed this way (not JPEG): {r['not_jpeg']:,}")
+    dmg = r["damaged"]
+    if dmg["wiped"] or dmg["stripped"]:
+        print(f"Photos whose details were damaged when turned: {dmg['wiped']:,} lost all details, "
+              f"{dmg['stripped']:,} lost camera notes. Use 'Repair' on the Tidy up page.")
     if r["all_good"]:
         print("\nAll good: every photo flagged for turning has been turned in OneDrive.")
 

@@ -12,6 +12,7 @@ import time
 import traceback
 import webbrowser
 
+import requests
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
 
 import ai
@@ -54,7 +55,7 @@ def only_this_page():
         abort(403)
     if request.method == "POST":
         origin = request.headers.get("Origin")
-        if origin and origin.split("//")[-1].split(":")[0] not in ("localhost", "127.0.0.1"):
+        if origin and origin.rstrip("/") not in (f"http://localhost:{config['port']}", f"http://127.0.0.1:{config['port']}"):
             abort(403)
         # Browsers can only send JSON to another site after asking permission first, which
         # this server never gives, so requiring JSON blocks forged requests from other pages.
@@ -65,6 +66,18 @@ def only_this_page():
 
 job = {"name": None, "message": "", "error": None, "result": None, "done": None, "total": None}
 job_lock = threading.Lock()
+
+
+def keep_awake(on: bool):
+    """Stops Windows sleeping (and turning the screen off) while a job runs, so a long job
+    isn't paused or slowed to a crawl. Does nothing on other systems."""
+    try:
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED = 0x80000000, 0x00000001, 0x00000002
+        flags = ES_CONTINUOUS | (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED if on else 0)
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def run_job(name, fn):
@@ -78,17 +91,25 @@ def run_job(name, fn):
         job["done"], job["total"] = done, total
 
     def worker():
+        keep_awake(True)
         try:
-            job["result"] = fn(progress)
+            result = fn(progress)
+            if isinstance(result, dict):
+                result["at"] = time.time()
+            job["result"] = result
             job["message"] = "Done"
         except NotSignedIn:
             job["error"] = "Not signed in to OneDrive. Sign in and try again."
-        except ValueError as e:  # a plain-English refusal from one of the tools
+        except duplicates.Refusal as e:  # a plain-English refusal from one of the tools
             job["error"] = str(e)
+        except requests.RequestException:
+            job["error"] = ("Couldn't reach OneDrive for several minutes, so this stopped. Nothing is half-done: "
+                            "check your internet connection and run it again.")
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
-            job["error"] = f"{type(e).__name__}: {e}"
+            job["error"] = f"Something went wrong ({type(e).__name__}: {e}). Nothing more was changed."
         finally:
+            keep_awake(False)
             job["name"] = None
 
     threading.Thread(target=worker, daemon=True).start()
@@ -111,6 +132,7 @@ def do_scan(progress):
 
 
 def do_apply(progress, year=None):
+    _changed()
     result = fixer.apply_all(od, store, BACKUPS, progress, lambda pid: scanner.thumb_path(THUMBS, pid), year=year)
     store.set_meta("last_apply", time.strftime("%d %b %Y %H:%M"))
     return result
@@ -259,11 +281,20 @@ def _clean_list(values):
     return [v.strip() for v in (values or []) if v and v.strip()]
 
 
+STALE = ("Please run the check again first: the last one has expired (after 30 minutes), "
+         "has already been used, or something has been changed since.")
+
+
 def _fresh_plan(tool):
     state = tools_state.get(tool)
     if not state or time.time() - state["at"] > PLAN_LIFETIME:
         return None
     return state
+
+
+def _changed():
+    """After anything changes OneDrive, every other plan is out of date."""
+    tools_state.clear()
 
 
 def _children(item_path):
@@ -301,6 +332,7 @@ def _summary_duplicates(result):
         "safe": [{"id": s["id"], "path": s["path"], "files": s["files"], "bytes": s["bytes"],
                   "kept": [p for p, _ in s["copies"][:2]]} for s in result["safe"]],
         "clean": len(result["clean"]), "clean_bytes": sum(c["size"] for c in result["clean"]),
+        "extras": result.get("same_folder_extras", 0), "albums": result.get("albums_kept", []),
         "cleaned": result["cleaned"], "held": [h["path"] for h in result["held"]],
         "partial": [{"path": p["path"], "unique": len(p["unique"]), "files": p["files"]} for p in result["partial"][:10]],
     }
@@ -327,7 +359,7 @@ def api_tool_duplicates():
 def api_tool_duplicates_delete():
     state = _fresh_plan("duplicates")
     if not state:
-        return jsonify(error="Please run the check again first: the last one is more than 30 minutes old."), 400
+        return jsonify(error=STALE), 400
     body = request.get_json(silent=True) or {}
     chosen = set(body.get("folders") or [])
     folders = [s for s in state["result"]["safe"] if s["id"] in chosen]
@@ -346,7 +378,15 @@ def api_tool_duplicates_delete():
         skipped = (len(folders) - len(go_folders)) + (len(clean) - len(go_files))
         r = duplicates.delete_files(od, go_files, progress, go_folders)
         r["skipped"] = skipped
-        tools_state.pop("duplicates", None)
+        # A photo you'd hidden from the frame stays hidden: pass that on to the copy kept.
+        moved_hides = 0
+        for c in go_files:
+            row = store.query("SELECT user_hide FROM photos WHERE id = ?", (c["id"],))
+            if row and row[0]["user_hide"] == 1 and c.get("kept_id"):
+                store.decide(c["kept_id"], hide=True)
+                moved_hides += 1
+        r["hides_moved"] = moved_hides
+        _changed()
         return {"tool": "duplicates", "stage": "deleted", "summary": r}
 
     return jsonify(started=run_job("Deleting duplicates", work))
@@ -364,9 +404,9 @@ def api_tool_rehome():
         progress("Working out where each photo should go…")
         p = rehome.plan(root_id, pics_id, folders, items, folder, clean)
         if p is None:
-            raise ValueError(f'No folder in Pictures matches "{folder}".')
+            raise duplicates.Refusal(f'No folder in Pictures matches "{folder}". Check the spelling, or pick one from the list.')
         rehome.write_report(p)
-        tools_state["rehome"] = {"at": time.time(), "plan": p, "root": root_id, "folders": folders}
+        tools_state["rehome"] = {"at": time.time(), "plan": p, "options": (folder, clean)}
         return {"tool": "rehome", "stage": "checked", "summary": {
             "moves": len(p["moves"]), "total": p["total"], "sources": p["sources"],
             "bytes": sum(m["size"] for m in p["moves"]), "destinations": len({m["to"] for m in p["moves"]})}}
@@ -378,11 +418,18 @@ def api_tool_rehome():
 def api_tool_rehome_move():
     state = _fresh_plan("rehome")
     if not state:
-        return jsonify(error="Please plan the moves again first: the last plan is more than 30 minutes old."), 400
+        return jsonify(error=STALE), 400
 
     def work(progress):
-        r = rehome.move_files(od, state["root"], state["folders"], state["plan"]["moves"], progress)
-        tools_state.pop("rehome", None)
+        # Plan again just before moving, and only carry out moves that are still the same.
+        folder, clean = state["options"]
+        root_id, pics_id, folders, items = duplicates.list_drive(od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
+        fresh = rehome.plan(root_id, pics_id, folders, items, folder, clean) or {"moves": []}
+        approved = {(m["id"], m["to"].lower()) for m in state["plan"]["moves"]}
+        go = [m for m in fresh["moves"] if (m["id"], m["to"].lower()) in approved]
+        r = rehome.move_files(od, root_id, folders, go, progress)
+        r["skipped"] = len(approved) - len(go)
+        _changed()
         return {"tool": "rehome", "stage": "moved", "summary": r}
 
     return jsonify(started=run_job("Moving photos", work))
@@ -399,9 +446,9 @@ def api_tool_sort():
         progress("Working out the year of each photo…")
         p = sort_by_year.plan(root_id, pics_id, folders, items, sources, base, subfolder)
         if p is None:
-            raise ValueError("Couldn't find the folders to sort: " + ", ".join(sources))
+            raise duplicates.Refusal("Couldn't find the folders to sort: " + ", ".join(sources))
         sort_by_year.write_report(p)
-        tools_state["sort"] = {"at": time.time(), "plan": p, "root": root_id, "folders": folders}
+        tools_state["sort"] = {"at": time.time(), "plan": p, "options": (sources, base, subfolder)}
         years = {}
         for m in p["moves"]:
             years[m["year"]] = years.get(m["year"], 0) + 1
@@ -410,7 +457,8 @@ def api_tool_sort():
             hows[m["why"]] = hows.get(m["why"], 0) + 1
         return {"tool": "sort", "stage": "checked", "summary": {
             "moves": len(p["moves"]), "sources": p["sources"], "base": p["base"],
-            "bytes": sum(m["size"] for m in p["moves"]), "years": dict(sorted(years.items())), "how": hows}}
+            "bytes": sum(m["size"] for m in p["moves"]), "years": dict(sorted(years.items())), "how": hows,
+            "skipped": p.get("skipped", {})}}
 
     return jsonify(started=run_job("Planning the sort", work))
 
@@ -419,11 +467,17 @@ def api_tool_sort():
 def api_tool_sort_move():
     state = _fresh_plan("sort")
     if not state:
-        return jsonify(error="Please plan the sort again first: the last plan is more than 30 minutes old."), 400
+        return jsonify(error=STALE), 400
 
     def work(progress):
-        r = rehome.move_files(od, state["root"], state["folders"], state["plan"]["moves"], progress)
-        tools_state.pop("sort", None)
+        sources, base, subfolder = state["options"]
+        root_id, pics_id, folders, items = duplicates.list_drive(od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
+        fresh = sort_by_year.plan(root_id, pics_id, folders, items, sources, base, subfolder) or {"moves": []}
+        approved = {(m["id"], m["to"].lower()) for m in state["plan"]["moves"]}
+        go = [m for m in fresh["moves"] if (m["id"], m["to"].lower()) in approved]
+        r = rehome.move_files(od, root_id, folders, go, progress)
+        r["skipped"] = len(approved) - len(go)
+        _changed()
         return {"tool": "sort", "stage": "moved", "summary": r}
 
     return jsonify(started=run_job("Sorting photos", work))
@@ -432,9 +486,24 @@ def api_tool_sort_move():
 @app.post("/api/tool/verify")
 def api_tool_verify():
     def work(progress):
-        return {"tool": "verify", "stage": "checked", "summary": verify.run_verify(od, store, progress)}
+        return {"tool": "verify", "stage": "checked", "summary": verify.run_verify(od, store, progress, BACKUPS)}
 
     return jsonify(started=run_job("Checking turned photos", work))
+
+
+@app.post("/api/tool/repair")
+def api_tool_repair():
+    include_moved = bool((request.get_json(silent=True) or {}).get("include_moved"))
+
+    def work(progress):
+        progress("Finding the affected photos…")
+        found = fixer.find_damaged(store, BACKUPS)
+        items = found["wiped"] + found["stripped"] + (found["moved"] if include_moved else [])
+        r = fixer.repair(od, store, BACKUPS, items, progress)
+        _changed()
+        return {"tool": "repair", "stage": "done", "summary": r}
+
+    return jsonify(started=run_job("Repairing photo details", work))
 
 
 @app.get("/report/<name>")

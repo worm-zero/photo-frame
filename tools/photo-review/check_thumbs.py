@@ -8,6 +8,7 @@ Run it from this folder:  .\\.venv\\Scripts\\python.exe check_thumbs.py
 """
 
 import base64
+import html
 import io
 import json
 import os
@@ -59,8 +60,8 @@ def main():
         before_src = b64(open(before, "rb").read()) if os.path.exists(before) else ""
         now_src = b64(now.content) if now.ok else ""
         rows.append(
-            f"<tr><td>{p['folder']}/{p['name']}<br><small>{p['apply_note']}<br>modified "
-            f"{item.get('lastModifiedDateTime')}</small><br><a href='{item.get('webUrl')}'>open in OneDrive</a></td>"
+            f"<tr><td>{html.escape(p['folder'] + '/' + p['name'])}<br><small>{html.escape(p['apply_note'] or '')}<br>modified "
+            f"{html.escape(str(item.get('lastModifiedDateTime')))}</small><br><a href='{html.escape(item.get('webUrl') or '', quote=True)}'>open in OneDrive</a></td>"
             f"<td><img src='{before_src}'></td><td><img src='{now_src}'>"
             f"{'' if now.ok else '<br>preview unavailable (' + str(now.status_code) + ')'}</td>"
             f"<td><img src='{b64(buf.getvalue())}'></td></tr>"

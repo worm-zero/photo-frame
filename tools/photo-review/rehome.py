@@ -29,7 +29,9 @@ import webbrowser
 from collections import Counter, defaultdict
 from urllib.parse import quote
 
-from duplicates import CLEAN, TEMPISH, YEAR, file_key, gb, is_junk, list_drive, say
+import requests
+
+from duplicates import CLEAN, YEAR, Refusal, is_tempish, under, file_key, gb, is_junk, list_drive, say
 from onedrive import NotSignedIn, OneDrive, q
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -64,14 +66,17 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
         return pics_id in chain_of(fid)
 
     def is_clean(fid):
-        return any(n in CLEAN for n in names_of(fid)) or any(c in path_of(fid).lower() for c in clean_terms)
+        names, pp = names_of(fid), path_of(pics_id)
+        return (any(n in CLEAN for n in names)
+                or any(under(path_of(fid), c if under(c, pp) else f"{pp}/{c}") for c in clean_terms if "/" in c)
+                or any(c in names for c in clean_terms if "/" not in c))
 
     def tier(fid):
         if is_clean(fid):
             return 0
         if any(YEAR.match(n) for n in names_of(fid)):
             return 3
-        if any(w in n for n in names_of(fid) for w in TEMPISH):
+        if any(is_tempish(n) for n in names_of(fid)):
             return 1
         return 2
 
@@ -83,19 +88,24 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
         sources = [f for f in folders if in_pictures(f) and (path_of(f).lower() == source_term
                                                               or path_of(f).lower().startswith(source_term + "/"))]
     else:
-        sources = [f for f in folders if in_pictures(f) and source_term in path_of(f).lower()]
+        # Just a name: folders with exactly that name, and what's inside them.
+        named = {f for f in folders if in_pictures(f) and folders[f][0].lower() == source_term}
+        sources = [f for f in folders if in_pictures(f) and any(a in named for a in chain_of(f))]
     if not sources:
         return None
     src_set = set(sources)
     src_roots = [f for f in sources if not any(a in src_set for a in chain_of(f)[1:])]
-    # Never empty Pictures itself or a folder that holds filed year folders.
+    # Never empty Pictures itself, a folder inside your filed year folders, or one holding them.
     for f in src_roots:
+        if any(YEAR.match(folders[a][0].lower()) for a in chain_of(f)[1:]) and not is_clean(f):
+            raise Refusal(f'"{path_of(f)}" is inside one of your filed year folders, so it can\'t be emptied. '
+                          "Choose a temporary or mirror folder instead.")
         if f == pics_id:
-            raise ValueError("Pictures itself can't be emptied. Choose a folder inside it.")
+            raise Refusal("Pictures itself can't be emptied. Choose a folder inside it.")
     for f in sources:
         if re.fullmatch(r"(19|20)\d\d", folders[f][0]) and not any(n in CLEAN for n in names_of(f)):
             root = next(r for r in src_roots if r in chain_of(f))
-            raise ValueError(f'"{path_of(root)}" contains your filed year folders (such as {folders[f][0]}), so it '
+            raise Refusal(f'"{path_of(root)}" contains your filed year folders (such as {folders[f][0]}), so it '
                              "can't be emptied. Choose a temporary or mirror folder instead.")
 
     def in_source(fid):
@@ -150,7 +160,7 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=()):
         if d in home:
             return path_of(home[d]), "with the other photos from this folder"
         rel = [folders[d][0]]
-        for a in chain_of(d)[1:]:
+        for a in ([] if d in src_roots else chain_of(d)[1:]):
             if a in home:
                 return path_of(home[a]) + "/" + "/".join(reversed(rel)), "next to where the parent folder's photos are filed"
             if a in src_roots:
@@ -262,6 +272,7 @@ def move_files(od, root_id, folders, moves, progress=None):
     maker = FolderMaker(od, root_id, folders, path_of)
     log_path = os.path.join(DATA, f"moved-{time.strftime('%Y%m%d-%H%M%S')}.csv")
     done = failed = 0
+    stopped = False
     with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
         w = csv.writer(log)
         w.writerow(["From", "File", "To", "New name", "Result"])
@@ -275,11 +286,15 @@ def move_files(od, root_id, folders, moves, progress=None):
                 r = od.request("PATCH", f"/me/drive/items/{q(m['id'])}", json=body)
                 ok = r.status_code in (200, 201)
                 result = "ok" if ok else f"failed ({r.status_code})"
+            except requests.RequestException:
+                stopped = True
+                break
             except Exception as ex:  # noqa: BLE001
                 ok, result = False, f"failed ({ex})"
             done, failed = done + ok, failed + (not ok)
             w.writerow([m["from"], m["name"], m["to"], m["new_name"], result])
-    return {"done": done, "failed": failed, "log": log_path}
+            log.flush()
+    return {"done": done, "failed": failed, "log": log_path, "stopped": stopped}
 
 
 def do_moves(od, root_id, folders, p):
@@ -292,6 +307,8 @@ def do_moves(od, root_id, folders, p):
         print("Stopped. Nothing was moved.")
         return
     r = move_files(od, root_id, folders, p["moves"])
+    if r["stopped"]:
+        print("\nLost the connection to OneDrive, so it stopped. Nothing is half-done: run it again to carry on.")
     print(f"\rDone: {r['done']:,} moved, {r['failed']:,} failed. Log: {r['log']}".ljust(110))
     if r["failed"]:
         print("Run this again to retry; photos already moved won't be planned again.")

@@ -25,7 +25,7 @@ import sys
 import webbrowser
 from collections import Counter, defaultdict
 
-from duplicates import CLEAN, gb, is_junk, list_drive
+from duplicates import CLEAN, Refusal, file_key, gb, is_junk, list_drive
 from onedrive import NotSignedIn, OneDrive
 from rehome import do_moves
 
@@ -81,7 +81,7 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
         names = [folders[a][0].lower() for a in chain_of(f)]
         if f == pics_id or (re.fullmatch(r"(19|20)\d\d", folders[f][0]) and not any(n in CLEAN for n in names)):
             root = next((r for r in chain_of(f) if r in src_folders and folders[r][1] not in src_folders), f)
-            raise ValueError(f'"{path_of(root)}" contains your filed year folders, so it can\'t be sorted. '
+            raise Refusal(f'"{path_of(root)}" contains your filed year folders, so it can\'t be sorted. '
                              "Choose only dumping folders such as Camera Roll.")
 
     year_parents = Counter(folders[f][1] for f in folders if pics_id in chain_of(f)
@@ -92,13 +92,36 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
         if not base.lower().startswith(path_of(pics_id).lower() + "/") and base.lower() != path_of(pics_id).lower():
             base = f"{path_of(pics_id)}/{base}"
         if base.lower() not in all_paths:
-            raise ValueError(f'Couldn\'t find the folder "{base}". Check the spelling, or pick one from the list.')
+            raise Refusal(f'Couldn\'t find the folder "{base}". Check the spelling, or pick one from the list.')
     else:
         base = path_of(year_parents.most_common(1)[0][0]) if year_parents else path_of(pics_id)
     subfolder = (subfolder or "").strip("/")
 
+    def clean_area(fid):
+        return any(folders[a][0].lower() in CLEAN for a in chain_of(fid))
+
+    def kept_subfolders(fid):
+        """Names of the subfolders between the source folder and this one, leaving out
+        date-only names (2019, 06, 2019-06) that the year folders already cover."""
+        out = []
+        for a in chain_of(fid):
+            if a in src_folders and folders[a][1] not in src_folders:
+                break
+            if not re.fullmatch(r"[\d\s._-]+", folders[a][0]):
+                out.append(folders[a][0])
+        return list(reversed(out))
+
+    copies = defaultdict(list)  # content -> folders holding it
+    for it in items:
+        parent = (it.get("parentReference") or {}).get("id")
+        if parent in folders and "file" in it and it.get("size"):
+            key = file_key(it)
+            if key[0] != "name+size":
+                copies[key].append(parent)
+
     existing = defaultdict(set)
-    moves = []
+    moves, seen = [], set()
+    skipped = {"filed": 0, "repeat": 0}
     for it in items:
         parent = (it.get("parentReference") or {}).get("id")
         if parent not in folders:
@@ -106,8 +129,19 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
         existing[path_of(parent).lower()].add(it.get("name", "").lower())
         if parent not in src_folders or "file" not in it or is_junk(it.get("name", "")):
             continue
+        key = file_key(it)
+        if key[0] != "name+size" and it.get("size"):
+            # Already filed somewhere else: leave it for step 1 to clear, rather than file a
+            # second copy. A repeat of a photo already being sorted: sort it once only.
+            if any(p not in src_folders and not clean_area(p) for p in copies[key]):
+                skipped["filed"] += 1
+                continue
+            if key in seen:
+                skipped["repeat"] += 1
+                continue
+            seen.add(key)
         year, how = year_of(it)
-        dest = f"{base}/{year or 'Undated'}" + (f"/{subfolder}" if subfolder else "")
+        dest = "/".join([base, year or "Undated"] + ([subfolder] if subfolder else []) + kept_subfolders(parent))
         if dest.lower() == path_of(parent).lower():
             continue  # already in the right place
         moves.append({"id": it["id"], "name": it.get("name", ""), "from": path_of(parent), "to": dest,
@@ -123,7 +157,7 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
         taken.add(new.lower())
         m["new_name"] = new
     return {"sources": sorted({path_of(f) for f in src_folders if not any(a in src_folders for a in chain_of(f)[1:])}),
-            "base": base, "moves": moves}
+            "base": base, "moves": moves, "skipped": skipped}
 
 
 def write_report(p):

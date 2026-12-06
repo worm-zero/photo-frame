@@ -54,6 +54,22 @@ DEFAULT_CLIENT_ID = "e1b14af3-3bf7-4d63-a9e3-80ac0bdf6361"
 # System clutter that shouldn't stop a folder counting as a duplicate.
 JUNK = {"desktop.ini", "thumbs.db", ".ds_store", "picasa.ini", ".picasa.ini", "zbthumbnail.info"}
 TEMPISH = ("temp", "tmp", "copy", "backup", "dump", "unsorted")
+# Whole words only, so "Temple" or "Contemporary" aren't taken for temporary folders.
+TEMPISH_RE = re.compile(r"(?<![a-z])(" + "|".join(TEMPISH) + r")(?![a-z])")
+
+
+class Refusal(ValueError):
+    """A plain-English reason a tool won't do what was asked."""
+
+
+def is_tempish(name: str) -> bool:
+    return bool(TEMPISH_RE.search(name.lower()))
+
+
+def under(path: str, prefix: str) -> bool:
+    """Whether path is the folder prefix or inside it (case-insensitive)."""
+    path, prefix = path.lower().strip("/"), prefix.lower().strip("/")
+    return path == prefix or path.startswith(prefix + "/")
 CLEAN = ("camera roll",)
 YEAR = re.compile(r"^(19|20)\d\d\b")
 PARTIAL_MIN = 0.5    # also list folders at least this duplicated...
@@ -140,8 +156,16 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     def names_of(fid):
         return [folders[a][0].lower() for a in chain_of(fid)]
 
+    pics_path = path_of(pics_id) if pics_id in folders else "Pictures"
+    clean_prefixes = [c if under(c, pics_path) or "/" not in c else f"{pics_path.lower()}/{c}" for c in clean_terms]
+
     def in_clean_area(fid):
-        return any(n in CLEAN for n in names_of(fid)) or any(c in path_of(fid).lower() for c in clean_terms)
+        # Folders named Camera Roll anywhere, plus the folders you listed (and what's inside
+        # them). A name without a "/" matches folders with exactly that name.
+        names = names_of(fid)
+        return (any(n in CLEAN for n in names)
+                or any(under(path_of(fid), c) for c in clean_prefixes if "/" in c)
+                or any(c in names for c in clean_terms if "/" not in c))
 
     # Folders you asked to keep, and every folder above them (deleting those would take
     # the kept folder with them).
@@ -165,7 +189,7 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
             return 0
         if any(YEAR.match(n) for n in names_of(fid)):
             return 3
-        if any(w in n for n in names_of(fid) for w in TEMPISH):
+        if any(is_tempish(n) for n in names_of(fid)):
             return 1
         return 2
 
@@ -225,7 +249,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
                 covered[anc] += 1
 
     # ---- Whole folders ----
-    protected = {root_id, pics_id}
+    # Never offer the drive's top-level folders (Documents, Desktop, Pictures …) as a whole.
+    protected = {root_id, pics_id} | {f for f, (_, parent) in folders.items() if parent == root_id}
     full = [fid for fid in total if fid not in protected and fid not in blocked and not in_clean_area(fid)
             and tier(fid) < 4 and covered[fid] == total[fid]]
     full_set = set(full)
@@ -238,7 +263,22 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     # outside everything chosen so far. Likely-temporary folders are considered first.
     tops.sort(key=lambda fid: (tier(fid), -total[fid]))
     chosen, held = [], []
+    def main_copy_folder(fid):
+        tally = Counter()
+        for i in members[fid]:
+            for j in where[files[i]["key"]]:
+                if counts_as_copy(i, j, fid) and fid not in chain_of(files[j]["folder"]):
+                    tally[files[j]["folder"]] += 1
+        return tally.most_common(1)[0][0] if tally else None
+
+    curated = []
     for fid in tops:
+        # A small hand-picked folder (an album) whose photos also sit in a bigger folder of the
+        # same standing, e.g. 2014/Cornwall inside 2014/Phone, is kept: that's filing, not waste.
+        main = main_copy_folder(fid)
+        if main and tier(main) == tier(fid) and total[main] > total[fid]:
+            curated.append(fid)
+            continue
         gone = set(chosen) | {fid}
         ok = all(
             any(not deleted(files[j]["folder"], gone) and counts_as_copy(i, j, fid) for j in where[files[i]["key"]])
@@ -259,9 +299,29 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
         if kept:
             j = max(kept, key=lambda k: tier(files[k]["folder"]))  # show the year-filed copy if there is one
             clean.append({"id": f["id"], "path": f"{path_of(f['folder'])}/{f['name']}", "size": f["size"],
-                          "kept": f"{path_of(files[j]['folder'])}/{files[j]['name']}"})
-    clean.sort(key=lambda c: c["path"].lower())
+                          "kept": f"{path_of(files[j]['folder'])}/{files[j]['name']}", "kept_id": files[j]["id"]})
     clean_ids = {c["id"] for c in clean}
+
+    # ---- The same photo more than once in one folder (e.g. IMG_1.jpg and IMG_1 (2).jpg) ----
+    same_folder = defaultdict(list)
+    for i, f in enumerate(files):
+        if f["key"][0] != "no fingerprint" and not deleted(f["folder"], gone_all):
+            same_folder[(f["folder"], f["key"])].append(i)
+    extra = 0
+    for (folder, _), idx in same_folder.items():
+        if len(idx) < 2:
+            continue
+        # Keep the plainest name: no " (2)" on the end, then the shortest.
+        idx.sort(key=lambda k: (bool(re.search(r" \(\d+\)\.[^.]+$", files[k]["name"])), len(files[k]["name"]), files[k]["name"]))
+        keeper = files[idx[0]]
+        for k in idx[1:]:
+            if files[k]["id"] in clean_ids:
+                continue
+            clean.append({"id": files[k]["id"], "path": f"{path_of(folder)}/{files[k]['name']}", "size": files[k]["size"],
+                          "kept": f"{path_of(folder)}/{keeper['name']} (same folder)", "kept_id": keeper["id"]})
+            clean_ids.add(files[k]["id"])
+            extra += 1
+    clean.sort(key=lambda c: c["path"].lower())
 
     def gone_file(j):
         return deleted(files[j]["folder"], gone_all) or files[j]["id"] in clean_ids
@@ -303,7 +363,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
             partial.append({"path": path_of(fid), "files": n, "dupes": c, "unique": unique})
     partial.sort(key=lambda r: (-r["dupes"] / r["files"], r["path"]))
 
-    return {"scope": "your whole OneDrive" if everywhere else "Pictures",
+    return {"same_folder_extras": extra, "albums_kept": [path_of(f) for f in curated],
+            "scope": "your whole OneDrive" if everywhere else "Pictures",
             "cleaned": clean_labels, "files": len(files), "junk": junk, "weak": weak, "safe": safe, "held": held_rows,
             "partial": partial[:60], "clean": clean}
 
@@ -364,10 +425,10 @@ along with the Camera Roll files below. Deleted folders go to the OneDrive recyc
 <table><tr><th>Folder</th><th>Files</th><th>Size</th><th>The copies you keep are in</th></tr>{rows_safe or "<tr><td colspan=4>None found.</td></tr>"}</table>
 
 <h2>Duplicate files in {e(", ".join(r["cleaned"]))} ({len(clean):,} files, {gb(sum(c['size'] for c in clean))})</h2>
-<p>These are already filed somewhere else. To move them all to the OneDrive recycle bin, run
-<code>.\\.venv\\Scripts\\python.exe duplicates.py --delete</code>. The full list is in
-<code>data\\camera-roll-duplicates.csv</code>. Photos only in Camera Roll are left alone.</p>
-<table><tr><th>In Camera Roll</th><th>Already filed as</th></tr>{clean_rows or "<tr><td colspan=2>None.</td></tr>"}</table>
+<p>These are already filed somewhere else, or are a second copy in the same folder. Remove them from the
+Tidy up page (or with <code>duplicates.py --delete</code>). The full list is in
+<code>data\\camera-roll-duplicates.csv</code>. Photos that exist only here are left alone.</p>
+<table><tr><th>Duplicate</th><th>Kept as</th></tr>{clean_rows or "<tr><td colspan=2>None.</td></tr>"}</table>
 {f"<p class=dim>…and {len(clean) - SHOW_FILES:,} more.</p>" if len(clean) > SHOW_FILES else ""}
 
 <h2>Keep these ({len(r['held'])} folders)</h2>
@@ -393,8 +454,10 @@ def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
     """Moves the listed duplicate files, then the listed folders, to the recycle bin.
     progress(message, done, total) is called as it goes. Returns a summary."""
     report = progress or (lambda msg, done=None, total=None: say(msg))
-    todo = [("file", c["id"], c["path"], c.get("kept", "")) for c in clean] + \
-           [("folder", f["id"], f["path"], "") for f in folders]
+    # Folders first: they're quick, so nothing new can arrive in them while a long list of
+    # files is being worked through.
+    todo = [("folder", f["id"], f["path"], "") for f in folders] + \
+           [("file", c["id"], c["path"], c.get("kept", "")) for c in clean]
     log_path = os.path.join(DATA, f"deleted-{time.strftime('%Y%m%d-%H%M%S')}.csv")
     done = failed = 0
     stopped = False
@@ -410,6 +473,7 @@ def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
             ok = r.status_code in (204, 404)
             done, failed = done + ok, failed + (not ok)
             w.writerow([path + ("/" if kind == "folder" else ""), kept, "ok" if ok else f"failed ({r.status_code})"])
+            log.flush()  # so the log is complete even if the window is closed part-way
             report(f"Moving to the recycle bin… {n:,} of {len(todo):,}", n, len(todo))
     return {"done": done, "failed": failed, "stopped": stopped, "log": log_path}
 

@@ -148,7 +148,8 @@ async function refreshStatus() {
     b.className = "banner"; b.style.display = "block";
     b.textContent = `Applied: ${n(r.fixed)} turned, ${n(r.skipped)} skipped, ${n(r.failed)} failed, ${n(r.hidden)} on the frame's hidden list.` +
       (r.reset ? ` ${n(r.reset)} had a corrupt rotation tag and were reset: press Check for new photos, then review them again.` : "") +
-      (r.failed ? " Press Apply again to retry the failed ones." : "");
+      (r.failed ? " Press Apply again to retry the failed ones." : "") +
+      (r.stopped ? " The connection to OneDrive dropped, so it stopped part-way: press Apply again to carry on." : "");
   } else b.style.display = "none";
 
   clearTimeout(polling);

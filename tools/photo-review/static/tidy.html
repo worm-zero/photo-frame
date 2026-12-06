@@ -280,14 +280,18 @@ function showResult(res) {
     let h = `<p class="big">Checked <b>${n(s.files)}</b> files in ${esc(s.scope)}.</p>`;
     if (!s.safe.length && !s.clean) { box("dupResult", h + `<p class="good">No duplicates to remove.</p>` + partialHtml(s) + reportLink("duplicates")); return; }
     if (s.safe.length) {
-      h += `<p><b>Folders safe to delete</b>: every photo in them is kept somewhere at least as well organised. Untick any you want to keep.</p><table><tr><th></th><th>Folder</th><th class="n">Files</th><th class="n">Size</th><th>Photos are kept in</th></tr>` +
-        s.safe.map((f) => `<tr><td><input type="checkbox" class="dupFolder" value="${esc(f.id)}" checked></td><td>${esc(f.path)}</td><td class="n">${n(f.files)}</td><td class="n">${size(f.bytes)}</td><td class="muted">${(f.kept || []).map(esc).join("<br>")}</td></tr>`).join("") + `</table>`;
+      h += `<p><b>Folders safe to delete</b>: every photo in them is kept somewhere at least as well organised.
+        Tick the ones you want to remove, after checking where their photos are kept. <button id="dupAll" type="button">Tick all</button></p><table><tr><th></th><th>Folder</th><th class="n">Files</th><th class="n">Size</th><th>Photos are kept in</th></tr>` +
+        s.safe.map((f) => `<tr><td><input type="checkbox" class="dupFolder" value="${esc(f.id)}"></td><td>${esc(f.path)}</td><td class="n">${n(f.files)}</td><td class="n">${size(f.bytes)}</td><td class="muted">${(f.kept || []).map(esc).join("<br>")}</td></tr>`).join("") + `</table>`;
     }
-    if (s.clean) h += `<p><label><input type="checkbox" id="dupFiles" checked> <b>${n(s.clean)} duplicate files</b> (${size(s.clean_bytes)}) in ${esc(s.cleaned.join(", "))} that are already filed elsewhere</label></p>`;
+    if (s.clean) h += `<p><label><input type="checkbox" id="dupFiles" checked> <b>${n(s.clean)} duplicate files</b> (${size(s.clean_bytes)}): copies in ${esc(s.cleaned.join(", "))} that are already filed elsewhere` +
+      (s.extras ? `, and ${n(s.extras)} second copies sitting in the same folder as the first` : "") + `</label></p>`;
+    if (s.albums && s.albums.length) h += `<p class="muted">Kept as albums (their photos are also in a bigger folder, but they're your own selection): ${s.albums.slice(0, 8).map(esc).join("; ")}${s.albums.length > 8 ? " …" : ""}</p>`;
     if (s.held.length) h += `<p class="muted">Kept on purpose (they hold the copies): ${s.held.map(esc).join("; ")}</p>`;
     h += partialHtml(s);
     h += `<div class="actions">${reportLink("duplicates")}<button class="danger" id="dupGo">Move to the recycle bin…</button></div>`;
     box("dupResult", h);
+    if ($("dupAll")) $("dupAll").onclick = () => document.querySelectorAll(".dupFolder").forEach((c) => c.checked = true);
     $("dupGo").onclick = async () => {
       const folders = [...document.querySelectorAll(".dupFolder:checked")].map((c) => c.value);
       const files = $("dupFiles") ? $("dupFiles").checked : false;
@@ -304,6 +308,7 @@ function showResult(res) {
     box("dupResult", `<p class="big ${s.failed ? "bad" : "good"}">${n(s.done)} moved to the recycle bin${s.failed ? `, ${n(s.failed)} failed` : ""}.</p>` +
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped part-way. Nothing is half-done: check again and carry on.</p>` : "") +
       (s.skipped ? `<p class="muted">${n(s.skipped)} item${s.skipped === 1 ? " was" : "s were"} left alone because something changed in OneDrive since the check.</p>` : "") +
+      (s.hides_moved ? `<p>${n(s.hides_moved)} of them had been hidden from the frame, so the copy kept is now hidden instead. Press <b>Apply</b> on the <a href="/">Turn &amp; hide</a> page to update the frame.</p>` : "") +
       `<p class="muted">A list of everything removed is in ${esc(s.log)}.</p>` + updateHint);
   }
   if (res.tool === "rehome" && res.stage === "checked") {
@@ -319,7 +324,9 @@ function showResult(res) {
   }
   if ((res.tool === "rehome" || res.tool === "sort") && res.stage === "moved") {
     const id = res.tool === "rehome" ? "rehResult" : "srtResult";
-    box(id, `<p class="big ${s.failed ? "bad" : "good"}">${n(s.done)} moved${s.failed ? `, ${n(s.failed)} failed (run it again to retry)` : ""}.</p>` +
+    box(id, `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} moved${s.failed ? `, ${n(s.failed)} failed (run it again to retry)` : ""}.</p>` +
+      (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Nothing is half-done: plan again and carry on.</p>` : "") +
+      (s.skipped ? `<p class="muted">${n(s.skipped)} left alone because something changed in OneDrive since the plan.</p>` : "") +
       `<p class="muted">A log of every move is in ${esc(s.log)}.</p>` +
       (res.tool === "rehome" ? `<p>Next: run step 1 again; the emptied folder should show as safe to delete.</p>` : "") + updateHint);
   }
@@ -329,6 +336,7 @@ function showResult(res) {
     h += `<p>${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
       `<p class="muted">Year found from: ${Object.entries(s.how).map(([k, c]) => `${esc(k)} ${n(c)}`).join(" · ")}.` +
       (s.years.Undated ? ` ${n(s.years.Undated)} had no date at all and would go to an "Undated" folder.` : "") + `</p>` +
+      (s.skipped && (s.skipped.filed || s.skipped.repeat) ? `<p class="muted">Left where they are: ${n(s.skipped.filed)} already filed elsewhere and ${n(s.skipped.repeat)} repeats of photos being sorted. Step 1 will clear them.</p>` : "") +
       `<div class="actions">${reportLink("sort")}<button class="primary" id="srtGo">Move ${n(s.moves)} files…</button></div>`;
     box("srtResult", h);
     $("srtGo").onclick = async () => {
@@ -342,7 +350,28 @@ function showResult(res) {
     if (s.wrong.length) h += `<p class="bad">${n(s.wrong.length)} don't match:</p><table>` + s.wrong.slice(0, 30).map((w) => `<tr><td>${esc(w.path)}</td><td>expected ${esc(w.expected)}, found ${esc(w.found)}</td></tr>`).join("") + `</table>`;
     if (s.pending) h += `<p>${n(s.pending)} still waiting to be turned: ${Object.entries(s.pending_by_year).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")} — apply those years on the <a href="/">Turn &amp; hide</a> page.</p>`;
     if (s.notes.length) h += `<p class="muted">${s.notes.map(([note, c]) => `${n(c)} × ${esc(note)}`).join("<br>")}</p>`;
+    const d = s.damaged || {};
+    if (d.wiped || d.stripped) {
+      h += `<p class="bad">${n((d.wiped || 0) + (d.stripped || 0))} turned photo${(d.wiped || 0) + (d.stripped || 0) === 1 ? "" : "s"} lost some of their details when turned by an earlier version of this tool` +
+        ` (${n(d.wiped)} lost everything such as the date taken and location; ${n(d.stripped)} lost camera notes). The originals are saved, so this can be put right.</p>` +
+        (s.damaged_examples.length ? `<p class="muted">For example: ${s.damaged_examples.slice(0, 5).map(esc).join("; ")}</p>` : "");
+    }
+    if (d.moved) h += `<p class="muted">${n(d.moved)} more had their camera's own notes moved, which some programs can't read afterwards. The date, camera and location are fine. You can include them in the repair if you like.</p>`;
+    if (d.wiped || d.stripped || d.moved) h += `<div class="actions">` + (d.moved ? `<label><input type="checkbox" id="repMoved"> Include the ${n(d.moved)} with moved camera notes</label>` : "") +
+      `<button class="primary" id="repGo">Repair…</button></div>`;
     box("verResult", h);
+    if ($("repGo")) $("repGo").onclick = async () => {
+      const inc = $("repMoved") ? $("repMoved").checked : false;
+      const count = (d.wiped || 0) + (d.stripped || 0) + (inc ? d.moved || 0 : 0);
+      const ok = await confirmBox(`Repair ${n(count)} photos?`, `<p>Each photo's original is put back from the saved copy on this computer and turned again the safe way, so all its details return. The picture itself isn't changed.</p>`, "Yes, repair them", false);
+      if (ok) start("/api/tool/repair", { include_moved: inc });
+    };
+  }
+  if (res.tool === "repair") {
+    box("verResult", `<p class="big ${s.failed || s.stopped ? "bad" : "good"}">${n(s.done)} photo${s.done === 1 ? "" : "s"} repaired${s.failed ? `, ${n(s.failed)} failed (try again)` : ""}.</p>` +
+      (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Run the check again and carry on.</p>` : "") +
+      (s.left_unturned ? `<p class="muted">${n(s.left_unturned)} had their original put back but couldn't be turned safely; turn those in another app.</p>` : "") +
+      `<p class="muted">Run the check again to confirm.</p>`);
   }
 }
 function partialHtml(s) {
@@ -387,7 +416,7 @@ async function refreshStatus() {
 
   const res = status.result;
   if (!busy && res && res.tool) {
-    const key = JSON.stringify([res.tool, res.stage, res.summary && (res.summary.log || res.summary.files || res.summary.moves || res.summary.checked)]);
+    const key = JSON.stringify([res.tool, res.stage, res.at]);
     if (key !== lastResultKey) { lastResultKey = key; showResult(res); }
   }
   clearTimeout(polling);
