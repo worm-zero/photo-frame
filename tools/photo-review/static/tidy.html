@@ -399,8 +399,9 @@ function showResult(res) {
       h += `<h3 style="margin:16px 0 2px;font-size:15px">${esc(title)} (${n(rows.length)})</h3><p class="muted" style="margin:0 0 6px">${esc(hint)}</p>` +
         `<div style="overflow-x:auto"><table><tr><th></th><th>Folder</th><th>Year</th><th class="n">Files</th><th>Why</th></tr>` +
         rows.map((e) => {
-          const saved = orgSaved[e.id];
-          const ticked = saved ? saved.t : e.ticked, year = saved && saved.y ? saved.y : e.year;
+          // Your earlier choice for this folder, unless the suggestion has changed since.
+          const saved = orgSaved[e.id] && orgSaved[e.id].st === e.ticked && orgSaved[e.id].sy === e.year ? orgSaved[e.id] : null;
+          const ticked = saved ? saved.t : e.ticked, year = saved ? saved.y : e.year;
           return `<tr><td><input type="checkbox" class="orgTick" id="ot_${esc(e.id)}" data-id="${esc(e.id)}"${ticked ? " checked" : ""}></td>` +
             `<td><label for="ot_${esc(e.id)}" style="font-weight:400;cursor:pointer">${esc(e.name)}</label></td>` +
             `<td><input type="text" class="orgYear" data-id="${esc(e.id)}" value="${esc(year)}" maxlength="4" inputmode="numeric" style="width:64px;min-width:0" placeholder="year"></td>` +
@@ -414,20 +415,25 @@ function showResult(res) {
     h += `<p id="orgCount" class="muted"></p><div class="actions">${reportLink("organise")}<button class="primary" id="orgGo">Organise…</button></div>`;
     box("orgResult", h);
     const yearOk = (y) => /^(19|20)\d\d$/.test(y) && +y <= new Date().getFullYear();
-    const remember = () => {
-      document.querySelectorAll(".orgTick").forEach((t) => {
-        orgSaved[t.dataset.id] = { t: t.checked, y: document.querySelector(`.orgYear[data-id="${CSS.escape(t.dataset.id)}"]`).value.trim() };
-      });
-      try { localStorage.setItem("orgTicks", JSON.stringify(orgSaved)); } catch (e) {}
+    const rowOf = (id) => ({ tick: document.querySelector(`.orgTick[data-id="${CSS.escape(id)}"]`),
+                             year: document.querySelector(`.orgYear[data-id="${CSS.escape(id)}"]`),
+                             e: s.named.find((x) => x.id === id) });
+    const count = () => {
       const k = document.querySelectorAll(".orgTick:checked").length;
-      $("orgCount").textContent = `${n(k)} named folder${k === 1 ? "" : "s"} ticked to move. Your ticks are remembered if you plan again.`;
+      $("orgCount").textContent = `${n(k)} named folder${k === 1 ? "" : "s"} ticked to move. Your changes are remembered if you plan again.`;
     };
-    document.querySelectorAll(".orgTick").forEach((t) => t.onchange = remember);
+    const remember = (id) => {  // only what you change; kept with the suggestion it changed
+      const r = rowOf(id);
+      orgSaved[id] = { t: r.tick.checked, y: r.year.value.trim(), st: r.e.ticked, sy: r.e.year };
+      try { localStorage.setItem("orgTicks", JSON.stringify(orgSaved)); } catch (e) {}
+      count();
+    };
+    document.querySelectorAll(".orgTick").forEach((t) => t.onchange = () => remember(t.dataset.id));
     document.querySelectorAll(".orgYear").forEach((inp) => inp.oninput = () => {
-      if (yearOk(inp.value.trim())) document.querySelector(`.orgTick[data-id="${CSS.escape(inp.dataset.id)}"]`).checked = true;
-      remember();
+      if (yearOk(inp.value.trim())) rowOf(inp.dataset.id).tick.checked = true;
+      remember(inp.dataset.id);
     });
-    remember();
+    count();
     $("orgGo").onclick = async () => {
       const picked = [], bad = [];
       document.querySelectorAll(".orgTick:checked").forEach((t) => {
@@ -438,11 +444,15 @@ function showResult(res) {
       });
       if (bad.length) { alert("Type a year between 1900 and this year (like 2007) for: " + bad.join(", ")); return; }
       if (!picked.length && !s.moves) { alert("Nothing is ticked."); return; }
-      const list = picked.slice(0, 12).map((p) => `${esc(p.name)} → ${esc(p.year)}`).join("<br>") + (picked.length > 12 ? `<br>…and ${n(picked.length - 12)} more` : "");
+      // Everything that differs from the suggestions is listed in full; the rest briefly.
+      const changed = picked.filter((p) => { const e = s.named.find((x) => x.id === p.id); return !e.ticked || e.year !== p.year; });
+      const usual = picked.filter((p) => !changed.includes(p));
+      const list = (changed.length ? `<b>Your choices:</b><br>` + changed.map((p) => `${esc(p.name)} → ${esc(p.year)}`).join("<br>") + "<br>" : "") +
+        (usual.length ? `<b>As suggested:</b> ` + usual.slice(0, 8).map((p) => `${esc(p.name)} → ${esc(p.year)}`).join("; ") + (usual.length > 8 ? `; …and ${n(usual.length - 8)} more` : "") : "");
       const ok = await confirmBox(`Organise ${esc(s.library)} by year?`,
         `<p>${n(picked.length)} named folder${picked.length === 1 ? "" : "s"} will move whole into their year, and ${n(s.moves)} phone and loose photos into ${where}. ` +
         `Unticked folders stay where they are. No photo is changed, and nothing is deleted except the emptied date-named folders, which go to the recycle bin.</p>` +
-        (picked.length ? `<p class="muted">${list}</p>` : "") +
+        (picked.length ? `<p class="muted" style="max-height:40vh;overflow:auto">${list}</p>` : "") +
         `<p class="muted">Afterwards, don't upload into this folder with rclone again: it would bring back the old folders and a second copy of every photo.</p>`, "Yes, organise", false);
       if (ok) start("/api/tool/organise/move", { folders: picked.map(({ id, year }) => ({ id, year })) });
     };

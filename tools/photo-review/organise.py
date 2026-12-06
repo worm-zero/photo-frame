@@ -35,11 +35,11 @@ DATA = os.path.join(HERE, "data")
 REPORT = os.path.join(DATA, "organise.html")
 PLAN_CSV = os.path.join(DATA, "organise-plan.csv")
 STARTED = "organised.json"  # libraries this step has already started organising
-PROTECTED = ("andy's photos",)  # never offered, whatever its layout (data/config.json can add more)
+PROTECTED = ("andy",)  # owners whose library is never offered, whatever its layout (config.json can add more)
 DEFAULT_LIBRARY = "Pictures/Helen's Photos"
 PHONE = "Phone"
 
-YEAR_FOLDER = re.compile(r"(19|20)\d\d")
+YEAR_FOLDER = re.compile(r"(19|20)[0-9][0-9]")
 # Names that are only a date code: 202205_a, 2022-05, 20220501, 2022_05_01 b …
 DATE_CODE = re.compile(r"((19|20)\d\d)[-_. ]?(0[1-9]|1[0-2])([-_. ]?(0[1-9]|[12]\d|3[01]))?([-_ ]?[a-z])?", re.I)
 YEAR_IN_NAME = re.compile(r"(?<!\d)(19\d\d|20[0-4]\d)(?!\d)")
@@ -109,16 +109,22 @@ def mark_started(data_dir: str, lib_id: str):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(sorted(ids), f)
         os.replace(tmp, os.path.join(data_dir, STARTED))
-    except OSError:
-        pass
+    except OSError as e:  # without this record a retry could be refused: move nothing
+        raise Refusal("Couldn't save a note in the tool's data folder, so nothing was moved. Close any program "
+                      f"that has a file from that folder open, then try again. ({e})") from e
+
+
+def owner(name: str) -> str:
+    """Whose library a folder is: "Andy's Photos", "Andy’s Pictures" -> "andy"."""
+    return re.sub(r"['’]s\s+(photos|pictures)$", "", name.strip(), flags=re.I).strip().lower()
 
 
 def _protected(data_dir: str) -> set:
     names = set(PROTECTED)
     try:
         with open(os.path.join(data_dir, "config.json"), encoding="utf-8") as f:
-            names |= {n.lower() for n in json.load(f).get("protected_libraries", [])}
-    except (OSError, ValueError, AttributeError):
+            names |= {owner(n) for n in json.load(f).get("protected_libraries", [])}
+    except (OSError, ValueError, AttributeError, TypeError):
         pass
     return names
 
@@ -154,29 +160,36 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
             or folders[lib_id][0].lower() in CLEAN):
         raise Refusal("Choose a person's photos folder directly inside Pictures, named like \"Helen's Photos\".")
     data_dir = data_dir or DATA
-    if folders[lib_id][0].lower() in _protected(data_dir):
+    if owner(folders[lib_id][0]) in _protected(data_dir):
         raise Refusal(f"{lib} is already organised by year, so this step isn't for it.")
-    sort_sources = {f"{pics_path}/{s.split('/', 1)[1]}".lower() for s in DEFAULT_SOURCES}
-    if any(path_of(f).lower() in sort_sources for f in folders if lib_id in chain_of(f)):
+    flat = lambda p: p.replace("’", "'").lower()  # noqa: E731
+    sort_sources = {flat(f"{pics_path}/{s.split('/', 1)[1]}") for s in DEFAULT_SOURCES}
+    if any(flat(path_of(f)) in sort_sources for f in folders if lib_id in chain_of(f)):
         raise Refusal(f"{lib} is where the phone photos are sorted to, so it's already organised by year.")
     top = {f: folders[f][0] for f in folders if folders[f][1] == lib_id}
     year_folders = sum(1 for name in top.values() if YEAR_FOLDER.fullmatch(name))
     # A library that already has year folders it didn't get from this step is organised
     # some other way: leave it. One this step has started on can always be planned again
     # (to retry failures, or tick more folders later).
-    if year_folders >= 5 and lib_id not in started(data_dir):
-        raise Refusal(f"{lib} already has {year_folders} year folders, so this step isn't for it. "
-                      "To file new phone photos into its year folders, use step 3.")
+    if year_folders >= 5 and year_folders >= len(top) - year_folders and lib_id not in started(data_dir):
+        raise Refusal(f"{lib} is already mostly organised into year folders ({year_folders}), so this step "
+                      "isn't for it.")
     # Still uploading? Wait until nothing has arrived for a while.
-    ages = []
+    ages, echoed, counted = [], 0, 0
     for it in items:
         if lib_id in chain_of((it.get("parentReference") or {}).get("id")) and it.get("createdDateTime"):
+            counted += 1
+            fsi = (it.get("fileSystemInfo") or {}).get("createdDateTime")
+            if fsi and fsi[:19] == it["createdDateTime"][:19]:
+                echoed += 1  # the same as the date the upload program gave it: not the upload time
             try:
                 created = datetime.fromisoformat(it["createdDateTime"].replace("Z", "+00:00"))
                 ages.append((datetime.now(timezone.utc) - created).total_seconds())
             except (ValueError, TypeError):
                 pass
-    upload_checked = bool(ages)
+    # If OneDrive just repeats the upload program's own dates, the times say nothing about
+    # when photos arrived: the "upload finished" box is all there is, so say so.
+    upload_checked = bool(ages) and echoed < counted / 2
     if ages:
         age = min(ages)
         if age < SETTLE:
@@ -254,7 +267,12 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
         # Three groups: a year in the name (an event: ticked to move); no year in the name
         # but the photos agree on one (could be an event or a subject: you decide); and the
         # rest (photos from several years, or no dates: left unless you tick one).
-        if named and strong:
+        if named and int(named) < 1950:
+            # "Room 1901", "Grandad 1930s": could be a year, could be something else.
+            group, year, why = "left", named, f"{named} in its name might not be a year"
+            if years:
+                why += f"; its photos are from {min(years)}" + (f" to {max(years)}" if len(years) > 1 else "")
+        elif named and strong:
             group, year, why = "name", named, "year in the folder's name"
             if top_year and top_year != named and top_n >= ONE_YEAR_SHARE * dated:
                 why += f" (most of its photos are from {top_year})"
@@ -297,8 +315,10 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
 
     # A ticked folder called "Phone" mustn't merge with the phone folder made in its year.
     if phone:
+        phone_years = {m["to"].lower().rsplit("/" + phone.lower(), 1)[0] for m in file_moves}
         for m in folder_moves:
-            existing[m["to"].lower()].add(phone.split("/")[0].lower())
+            if m["to"].lower() in phone_years:
+                existing[m["to"].lower()].add(phone.split("/")[0].lower())
     # Name clashes in the destination get " (2)" etc.; folders first, then files.
     for m in sorted(folder_moves, key=lambda m: (m["to"].lower(), m["name"].lower())) + \
             sorted(file_moves, key=lambda m: (m["to"].lower(), m["name"].lower())):
@@ -324,7 +344,7 @@ def summary(p):
             "undated": years.get("Undated", 0), "phone": p["phone"], "upload_checked": p["upload_checked"]}
 
 
-def write_report(p):
+def write_report(p, at_move=False):
     e = html.escape
     frows = "".join(
         f"<tr><td>{e(m['name'])}</td><td><b>{e(m['to'])}</b>"
@@ -348,7 +368,9 @@ def write_report(p):
 table{{border-collapse:collapse;width:100%;margin-bottom:24px}} td,th{{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}}
 th{{background:#f4f4f4}} summary{{cursor:pointer;color:#555}}</style>
 <h1>Organise {e(p['library'])} by year</h1>
-<p>Nothing has been changed yet. The full list is in data\\organise-plan.csv.</p>
+<p>{"These are the moves made when you pressed Organise (with your ticks)." if at_move else
+    "Nothing has been changed yet. The ticks you change on the page decide which named folders move."}
+The full list is in data\\organise-plan.csv.</p>
 <h2>Named folders, moved whole into their year ({len(p['folders']):,})</h2>
 <table><tr><th>Folder</th><th>Moves to</th><th>Files</th><th>Year from</th></tr>{frows or "<tr><td colspan=4>None.</td></tr>"}</table>
 <h2>Phone folders and loose photos, filed photo by photo ({len(p['moves']):,})</h2>
@@ -391,28 +413,29 @@ def carry_out(od, root_id, folders, p, progress):
         r = od.request("PATCH", f"/me/drive/items/{q(m['id'])}", json=body)
         return r.status_code, _why(r)
 
-    for i, (m, res, err) in enumerate(parallel(p["folders"], move_folder), 1):
-        if m is None:
-            stopped = True
-            break
-        status, why = res if res else (None, "")
-        if err is None and status in (200, 201):
-            fdone += 1
-            rows.append([f"{m['from']}/{m['name']}", f"{m['to']}/{m['new_name']}", "ok"])
-        else:
-            ffailed += 1
-            failures.append(f"{m['name']}: {err or status}{' - ' + why if why else ''}")
-            rows.append([f"{m['from']}/{m['name']}", f"{m['to']}/{m['new_name']}", f"failed ({failures[-1]})"])
-        report(f"Moving named folders… {i:,} of {len(p['folders']):,}", i, len(p["folders"]))
-
-    if rows:
-        try:
-            with open(folder_log, "w", encoding="utf-8-sig", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["Folder was", "Folder now", "Result"])
-                w.writerows(rows)
-        except OSError:
-            folder_log = ""
+    try:
+        for i, (m, res, err) in enumerate(parallel(p["folders"], move_folder), 1):
+            if m is None:
+                stopped = True
+                break
+            status, why = res if res else (None, "")
+            if err is None and status in (200, 201):
+                fdone += 1
+                rows.append([f"{m['from']}/{m['name']}", f"{m['to']}/{m['new_name']}", "ok"])
+            else:
+                ffailed += 1
+                failures.append(f"{m['name']}: {err or status}{' - ' + why if why else ''}")
+                rows.append([f"{m['from']}/{m['name']}", f"{m['to']}/{m['new_name']}", f"failed ({failures[-1]})"])
+            report(f"Moving named folders… {i:,} of {len(p['folders']):,}", i, len(p["folders"]))
+    finally:  # keep a record of what moved, even if something stopped it part-way
+        if rows:
+            try:
+                with open(folder_log, "w", encoding="utf-8-sig", newline="") as f:
+                    w = csv.writer(f)
+                    w.writerow(["Folder was", "Folder now", "Result"])
+                    w.writerows(rows)
+            except OSError:
+                folder_log = ""
     r = {"done": 0, "failed": 0, "log": "", "stopped": False}
     if not stopped and p["moves"]:
         r = move_files(od, root_id, folders, p["moves"], progress)

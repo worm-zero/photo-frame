@@ -289,7 +289,7 @@ def _clean_list(values):
     return [v.strip() for v in (values or []) if v and v.strip()]
 
 
-STALE = ("Please run the check again first: the last one has expired (after 30 minutes), "
+STALE = ("Please run the check again first: the last one has expired, "
          "has already been used, or something has been changed since.")
 
 
@@ -507,7 +507,10 @@ def api_tool_organise():
         root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
         progress("Working out the year of each folder and photo…")
         p = organise.plan(root_id, pics_id, folders, items, library, phone, data_dir=DATA)
-        organise.write_report(p)
+        try:
+            organise.write_report(p)
+        except OSError:
+            raise duplicates.Refusal("Couldn't write the plan: close organise-plan.csv (e.g. in Excel) and plan again.")
         tools_state["organise"] = {"at": time.time(), "plan": p, "options": (library, phone)}
         return {"tool": "organise", "stage": "checked", "summary": organise.summary(p)}
 
@@ -519,18 +522,22 @@ def api_tool_organise_move():
     state = _fresh_plan("organise")
     if not state:
         return jsonify(error=STALE), 400
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("folders"), list):
+        return jsonify(error="Nothing was moved: the request wasn't understood. Reload the page and plan again."), 400
     # The named folders you ticked, each with its year (only folders from this plan).
     names = {e["id"]: e["name"] for e in state["plan"]["named"]}
-    choices, bad = {}, []
-    for c in body.get("folders") or []:
+    choices, bad, unknown = {}, [], 0
+    for c in body["folders"]:
         fid = c.get("id") if isinstance(c, dict) else None
         if not isinstance(fid, str) or fid not in names:
-            bad.append("a folder that isn't in this plan")
+            unknown += 1
         elif not organise.valid_year(str(c.get("year", "")).strip()):
-            bad.append(f"{names[fid]} (year \"{c.get('year', '')}\")")
+            bad.append(f"{names[fid]} (\"{c.get('year', '')}\")")
         else:
             choices[fid] = str(c["year"]).strip()
+    if unknown:
+        return jsonify(error="Nothing was moved: some ticked folders aren't in the current plan. Plan again first."), 400
     if bad:
         return jsonify(error="Nothing was moved. These need a year between 1900 and this year: " + "; ".join(bad[:10])), 400
 
@@ -546,7 +553,10 @@ def api_tool_organise_move():
         go["moves"] = [m for m in fresh["moves"] if (m["id"], m["to"].lower()) in ok_files]
         go["emptied"] = [f for f in fresh["emptied"] if f in set(old["emptied"])]
         organise.mark_started(DATA, fresh["library_id"])  # so it can be planned again to retry or tick more
-        organise.write_report(go)
+        try:
+            organise.write_report(go, at_move=True)
+        except OSError:
+            pass  # e.g. the plan open in Excel: the move log still records everything
         r = organise.carry_out(od, root_id, folders, go, progress)
         r["skipped"] = (len(choices) - len(go["folders"])) + (len(ok_files) - len(go["moves"]))
         _changed()
