@@ -279,6 +279,17 @@ class FolderMaker:
         return self.by_path[key]
 
 
+def _why(r) -> str:
+    """OneDrive's own explanation of a refused request, for the log."""
+    if r.status_code < 400:
+        return ""
+    try:
+        e = r.json().get("error", {})
+        return " - ".join(x for x in (e.get("code"), e.get("message")) if x)
+    except ValueError:
+        return ""
+
+
 def move_files(od, root_id, folders, moves, progress=None):
     """Moves each planned file, creating folders as needed. progress(message, done, total)
     is called as it goes. Returns a summary."""
@@ -300,18 +311,21 @@ def move_files(od, root_id, folders, moves, progress=None):
         body = {"parentReference": {"id": maker.get(m["to"])}}
         if m["new_name"] != m["name"]:
             body["name"] = m["new_name"]
-        return od.request("PATCH", f"/me/drive/items/{q(m['id'])}", json=body).status_code
+        r = od.request("PATCH", f"/me/drive/items/{q(m['id'])}", json=body)
+        return r.status_code, _why(r)
 
     with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
         w = csv.writer(log)
         w.writerow(["From", "File", "To", "New name", "Result"])
-        for m, status, err in parallel(moves, move):
+        for m, res, err in parallel(moves, move):
             if m is None:
                 stopped = True
                 break
+            status, why = res if res else (None, "")
             ok = err is None and status in (200, 201)
             done, failed, n = done + ok, failed + (not ok), n + 1
-            w.writerow([m["from"], m["name"], m["to"], m["new_name"], "ok" if ok else f"failed ({err or status})"])
+            w.writerow([m["from"], m["name"], m["to"], m["new_name"],
+                        "ok" if ok else f"failed ({err or status}{': ' + why if why else ''})"])
             log.flush()
             report(f"Moving… {n:,} of {len(moves):,}", n, len(moves))
     return {"done": done, "failed": failed, "log": log_path, "stopped": stopped}

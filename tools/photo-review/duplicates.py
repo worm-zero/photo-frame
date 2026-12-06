@@ -505,7 +505,14 @@ def delete_files(od: OneDrive, clean: list, progress=None, folders=()):
     deleted_ids = []
 
     def delete(item):
-        return od.request("DELETE", f"/me/drive/items/{q(item[1])}").status_code
+        r = od.request("DELETE", f"/me/drive/items/{q(item[1])}")
+        if r.status_code in (204, 404):
+            return r.status_code
+        try:
+            e = r.json().get("error", {})
+            return f"{r.status_code}: {e.get('code', '')} - {e.get('message', '')}"
+        except ValueError:
+            return r.status_code
 
     with open(log_path, "w", encoding="utf-8-sig", newline="") as log:
         w = csv.writer(log)
