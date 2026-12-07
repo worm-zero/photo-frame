@@ -88,6 +88,29 @@ def keep_awake(on: bool):
         pass
 
 
+def full_speed():
+    """Asks Windows not to slow this program down when its window isn't in front (Windows 10
+    and 11 'power throttling', which otherwise makes long jobs crawl in the background).
+    Does nothing on other systems or older Windows."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ThrottlingState(ctypes.Structure):
+            _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+        PROCESS_POWER_THROTTLING = 4           # ProcessPowerThrottling
+        EXECUTION_SPEED = 0x1                  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        state = ThrottlingState(1, EXECUTION_SPEED, 0)  # we decide, and the answer is "don't throttle"
+        k32 = ctypes.windll.kernel32
+        k32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        k32.SetProcessInformation.restype = wintypes.BOOL
+        return bool(k32.SetProcessInformation(k32.GetCurrentProcess(), PROCESS_POWER_THROTTLING,
+                                              ctypes.byref(state), ctypes.sizeof(state)))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def run_job(name, fn):
     with job_lock:
         if job["name"]:
@@ -684,6 +707,7 @@ def index():
 if __name__ == "__main__":
     # Keep the window quiet: only problems are shown, not every page request.
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
+    full_speed()
     url = f"http://localhost:{config['port']}/"
     print(f"\nPhoto review is running at {url}\nKeep this window open while you use it; close it to stop.\n")
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()
