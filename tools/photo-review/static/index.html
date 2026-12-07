@@ -87,6 +87,7 @@
     <div class="status" id="status">Loading…</div>
     <button id="signinBtn" hidden>Sign in to OneDrive</button>
     <button id="scanBtn">Scan OneDrive</button>
+    <button id="sendBtn" title="Send which photos are on the frame, without turning anything">Send choices to the frame</button>
     <button id="applyBtn" class="primary" disabled>Apply changes</button>
   </div>
   <div class="years" id="years"></div>
@@ -149,6 +150,9 @@ async function refreshStatus() {
   const changes = status.to_rotate_year || 0;
   $("applyBtn").disabled = busy || !status.signed_in || !status.photos || !year;
   $("applyBtn").textContent = changes ? `Apply ${year}: turn ${n(changes)} photo${changes === 1 ? "" : "s"}` : `Apply ${year || ""} (save hidden list)`;
+  $("sendBtn").disabled = busy || !status.signed_in || !status.frame_unsent;
+  $("sendBtn").className = status.frame_unsent ? "primary" : "";
+  $("sendBtn").textContent = status.frame_unsent ? "Send choices to the frame" : "Frame is up to date";
 
   let s;
   if (!status.signed_in) s = "Not signed in. Sign in to start.";
@@ -173,6 +177,10 @@ async function refreshStatus() {
     t.appendChild(f); b.appendChild(t);
   }
   else if (status.error) { b.className = "banner error"; b.style.display = "block"; b.textContent = status.error; }
+  else if (status.result && status.result.sent !== undefined) {
+    b.className = "banner"; b.style.display = "block";
+    b.textContent = `Sent to the frame: ${n(status.result.sent)} photos hidden. The frame picks this up at its next check (or when you reopen the app on it).`;
+  }
   else if (status.result && status.result.fixed !== undefined) {
     const r = status.result;
     b.className = "banner"; b.style.display = "block";
@@ -189,6 +197,13 @@ async function refreshStatus() {
     if (wasBusy && !status.job) { await loadYears(); await loadYear(year); }
   }, busy ? 1500 : 8000);
 }
+
+$("sendBtn").onclick = async () => {
+  const r = await api("/api/send_frame", {});
+  if (r.error) { alert(r.error); return; }
+  if (!r.started) { alert("Something else is still running. Wait for it to finish, then try again."); return; }
+  refreshStatus();
+};
 
 // ---------- Sign-in ----------
 $("signinBtn").onclick = async () => {
@@ -264,6 +279,7 @@ function render() {
   }
   if (!list.length) grid.innerHTML = `<div class="empty">${only ? "Nothing will change in " + year + "." : "No photos."}</div>`;
   updateCounts();
+  if (typeof vId !== "undefined" && vId) showViewer();  // the photo on screen, found again (or closed if gone)
 }
 
 function folderHead(folder) {
@@ -274,9 +290,9 @@ function folderHead(folder) {
   const hideAll = document.createElement("button"); hideAll.textContent = "Hide all";
   hideAll.title = "Take every photo in this folder off the frame (then show just the ones you want)";
   hideAll.onclick = () => setFolder(folder, true);
-  const showAll = document.createElement("button"); showAll.textContent = "Show all";
-  showAll.title = "Put every photo in this folder on the frame";
-  showAll.onclick = () => setFolder(folder, false);
+  const showAll = document.createElement("button"); showAll.textContent = "Undo choices";
+  showAll.title = "Forget your choices for this folder: everything back on the frame (except photos the AI hid)";
+  showAll.onclick = () => setFolder(folder, null);
   f.append(name, count, hideAll, showAll);
   return f;
 }
@@ -285,21 +301,28 @@ function updateCounts() {
   document.querySelectorAll(".folder").forEach((f) => {
     const all = photos.filter((p) => p.folder === f.dataset.folder);
     const on = all.filter((p) => !p.hide).length;
-    f.querySelector(".fcount").textContent = `${n(on)} of ${n(all.length)} on the frame`;
+    f.querySelector(".fcount").textContent = `${n(on)} of ${n(all.length)} chosen for the frame`;
   });
 }
 
+// hide: true takes every photo in the folder off the frame; null forgets your choices (the
+// AI's suggestion applies again). Only this year's photos in the folder are shown and changed.
 async function setFolder(folder, hide) {
   const all = photos.filter((p) => p.folder === folder);
-  const change = all.filter((p) => !!p.hide !== hide);
+  const change = hide ? all.filter((p) => !p.hide || p.user_hide !== 1) : all.filter((p) => p.user_hide !== null);
   if (!change.length) return;
-  const what = hide ? `Take all ${n(all.length)} photos in "${folder.split("/").pop()}" off the frame?\n\nThen click the ones you want to show (with "Choose photos for the frame" ticked).`
-                    : `Put all ${n(all.length)} photos in "${folder.split("/").pop()}" on the frame?`;
-  if (!confirm(what + "\n\nNothing reaches the frame until you press Apply.")) return;
+  const name = folder.split("/").slice(1).join("/") || folder;
+  const picked = all.filter((p) => p.user_hide === 0).length;
+  const what = hide
+    ? `Take all ${n(all.length)} photos from ${year} in "${name}" off the frame?\n\nThen click the ones you want to show (with "Choose photos for the frame" ticked).` +
+      (picked ? `\n\nThis also undoes your choice of ${n(picked)} photos to show.` : "")
+    : `Undo your choices for the ${n(all.length)} photos from ${year} in "${name}"?\n\nThey all go back on the frame, except any the AI hid as screenshots or documents.` +
+      (picked ? ` This forgets the ${n(picked)} photos you picked.` : "");
+  if (!confirm(what + "\n\nThe frame only changes when you press Send choices to the frame.")) return;
   const r = await api("/api/hide_many", { ids: change.map((p) => p.id), hide });
   if (r.error) { alert(r.error); return; }
-  for (const p of change) { p.user_hide = hide ? 1 : 0; p.hide = hide ? 1 : 0; const t = tileOf(p); if (t) paint(t, p); }
-  updateCounts(); refreshStatus(); loadYears();
+  await loadYear(year);  // the server knows which photos the AI hid
+  loadYears();
 }
 
 const tileOf = (p) => document.querySelector(`.tile[data-id="${CSS.escape(p.id)}"]`);
@@ -322,8 +345,13 @@ function tile(p) {
   view.onclick = (e) => { e.stopPropagation(); openViewer(p); };
   acts.append(view, reset, hide);
   t.appendChild(acts);
-  t.onclick = () => picking() ? decide(p, { hide: !p.hide }) : decide(p, { rot: (p.rot + 90) % 360 });
-  t.ondblclick = (e) => { if (picking()) { e.preventDefault(); openViewer(p); } };
+  t.onclick = () => {
+    if (!picking()) { decide(p, { rot: (p.rot + 90) % 360 }); return; }
+    // Wait a moment: a double-click opens the viewer instead of toggling twice.
+    clearTimeout(t.clickTimer);
+    t.clickTimer = setTimeout(() => decide(p, { hide: !p.hide }), 250);
+  };
+  t.ondblclick = (e) => { if (picking()) { e.preventDefault(); clearTimeout(t.clickTimer); openViewer(p); } };
   t.oncontextmenu = (e) => { e.preventDefault(); decide(p, { hide: !p.hide }); };
   paint(t, p);
   return t;
@@ -358,8 +386,10 @@ async function decide(p, change) {
   if (change.hide !== undefined) { p.user_hide = change.hide ? 1 : 0; p.hide = change.hide ? 1 : 0; }
   const t = tileOf(p);
   if (t) paint(t, p);
-  if (change.hide !== undefined) { updateCounts(); if (vIndex >= 0) showViewer(); }
-  await api("/api/decide", { id: p.id, ...change });
+  if (change.hide !== undefined) { updateCounts(); if (vId) showViewer(); }
+  // One photo's saves go one after another, so they can't arrive in the wrong order.
+  p._saving = (p._saving || Promise.resolve()).then(() => api("/api/decide", { id: p.id, ...change })).catch(() => {});
+  await p._saving;
   clearTimeout(decide.timer);
   decide.timer = setTimeout(() => { refreshStatus(); loadYears(); }, 800);
 }
@@ -370,55 +400,76 @@ $("onlyChanges").onchange = render;
 function setMode() {
   document.body.classList.toggle("pick", picking());
   $("howto").innerHTML = picking()
-    ? "<b>Click</b> a photo to put it on or take it off the frame · <b>Double-click</b> or <b>⤢</b> to see it large · Faded = not on the frame"
+    ? "<b>Choosing for the frame:</b> <b>click</b> a photo to choose it or take it off · <b>double-click</b> or <b>⤢</b> to see it large · faded = not chosen · then <b>Send choices to the frame</b>"
     : "<b>Click</b> a photo to turn it clockwise · <b>Right-click</b> to hide or unhide · <b>⤢</b> to see it large · <b>⟲</b> puts it back as it was";
-  try { localStorage.setItem("pickMode", picking() ? "1" : ""); } catch (e) {}
 }
-$("pickMode").checked = localStorage.getItem("pickMode") === "1";
+$("pickMode").checked = false;  // always start in the normal (turning) mode
 $("pickMode").onchange = setMode;
 setMode();
 
 // ---------- Full-screen viewer ----------
-let vIndex = -1;
+// The viewer follows a photo by its id, so a reload of the list underneath can't make it act
+// on a different photo from the one on screen.
+let vId = null;
+const vPhoto = () => shownList.find((p) => p.id === vId);
 function openViewer(p) {
-  vIndex = shownList.indexOf(p);
-  if (vIndex < 0) return;
+  vId = p.id;
   $("viewer").showModal();
   $("viewer").focus();  // keys go to the viewer, not to whichever button has focus
   showViewer();
 }
+function fitViewer(turn) {
+  const img = $("vImg"), vis = img.style.visibility;
+  img.style.cssText = "";
+  img.style.visibility = vis;  // keep it hidden while it's still loading
+  if (turn % 180) {  // on its side: swap the box's width and height so the turned photo fits
+    Object.assign(img.style, { inset: "auto", left: "50%", top: "calc(50% - 32px)", width: "calc(100vh - 64px)",
+                               height: "100vw", transform: `translate(-50%, -50%) rotate(${turn}deg)` });
+  } else if (turn) img.style.transform = `rotate(${turn}deg)`;
+}
 function showViewer() {
-  const p = shownList[vIndex];
-  if (!p) return;
+  const p = vPhoto();
+  if (!p) { if ($("viewer").open) $("viewer").close(); return; }
   if ($("vImg").dataset.id !== p.id) {
     $("vImg").dataset.id = p.id;
     $("vImg").style.visibility = "hidden"; $("vMsg").textContent = "Loading…";
-    $("vImg").src = "/big/" + encodeURIComponent(p.id);
+    $("vImg").src = "/big/" + encodeURIComponent(p.id) + "?v=" + p.applied_rot;
   }
-  $("vImg").style.transform = `rotate(${p.rot}deg)`;
-  $("vState").textContent = p.hide ? "Not on the frame" : "On the frame";
+  // The large version comes from OneDrive as the photo is now (with any turn already applied),
+  // so only a turn still waiting to be applied is shown on top.
+  fitViewer((p.rot - p.applied_rot + 360) % 360);
+  $("vState").textContent = p.hide ? "Not chosen for the frame" : "Chosen for the frame";
   $("vState").className = "vstate" + (p.hide ? " off" : "");
-  $("vToggle").textContent = p.hide ? "Put on the frame (Space)" : "Take off the frame (Space)";
-  $("vName").textContent = `${vIndex + 1} of ${shownList.length} · ${p.folder.split("/").pop()}/${p.name}`;
-  // Fetch the next one in the background so stepping through is quick.
-  const next = shownList[vIndex + 1];
-  if (next) (new Image()).src = "/big/" + encodeURIComponent(next.id);
+  $("vToggle").textContent = p.hide ? "Choose for the frame (Space)" : "Take off the frame (Space)";
+  const i = shownList.indexOf(p);
+  $("vName").textContent = `${i + 1} of ${shownList.length} · ${p.folder.split("/").pop()}/${p.name}`;
 }
-$("vImg").onload = () => { $("vImg").style.visibility = ""; $("vMsg").textContent = ""; };
-$("vImg").onerror = () => { $("vMsg").textContent = "Couldn't load a large version of this photo (is OneDrive reachable?)."; };
-const step = (d) => { if (shownList[vIndex + d]) { vIndex += d; showViewer(); } };
+$("vImg").onload = () => {
+  $("vImg").style.visibility = ""; $("vMsg").textContent = "";
+  // Fetch the next one only once this one is showing, so stepping stays quick on a slow line.
+  const i = shownList.findIndex((p) => p.id === vId), next = shownList[i + 1];
+  if (next) (new Image()).src = "/big/" + encodeURIComponent(next.id) + "?v=" + next.applied_rot;
+};
+$("vImg").onerror = async () => {
+  let why = "Couldn't load a large version of this photo.";
+  try { const st = await api("/api/status"); if (!st.signed_in) why += " You're signed out of OneDrive: close this and sign in."; else why += " Click here to try again."; } catch (e) {}
+  $("vMsg").textContent = why;
+};
+$("vMsg").onclick = () => { if (/try again/.test($("vMsg").textContent)) { $("vImg").dataset.id = ""; showViewer(); } };
+const step = (d) => { const i = shownList.findIndex((p) => p.id === vId); if (i >= 0 && shownList[i + d]) { vId = shownList[i + d].id; showViewer(); } };
 $("vPrev").onclick = () => step(-1);
 $("vNext").onclick = () => step(1);
-$("vToggle").onclick = () => { const p = shownList[vIndex]; if (p) decide(p, { hide: !p.hide }); };
+$("vToggle").onclick = () => { const p = vPhoto(); if (p) decide(p, { hide: !p.hide }); };
 $("vClose").onclick = () => $("viewer").close();
 $("viewer").addEventListener("close", () => {
-  const p = shownList[vIndex]; vIndex = -1;
+  const p = vPhoto(); vId = null;
   const t = p && tileOf(p); if (t) t.scrollIntoView({ block: "nearest" });
 });
 // Buttons in the viewer don't keep the focus, so Space never "clicks" one of them as well.
 document.querySelectorAll("#viewer button").forEach((b) => b.addEventListener("mousedown", (e) => e.preventDefault()));
 $("viewer").addEventListener("keyup", (e) => { if (e.key === " ") e.preventDefault(); });
 $("viewer").addEventListener("keydown", (e) => {
+  if (e.repeat && (e.key === " " || e.key.toLowerCase() === "h")) { e.preventDefault(); return; }  // holding the key down
   if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
   else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
   else if (e.key === " " || e.key.toLowerCase() === "h") { e.preventDefault(); $("vToggle").click(); }

@@ -8,6 +8,7 @@ is then uploaded back over itself, keeping its original file dates. OneDrive kee
 of every original is also kept in the tool's backups folder.
 """
 
+import hashlib
 import io
 import os
 import re
@@ -567,6 +568,20 @@ def repair(od: OneDrive, store, items: list, progress) -> dict:
     return {**counts, "stopped": False}
 
 
+def hidden_fingerprint(ids) -> str:
+    return hashlib.sha1("\n".join(sorted(ids)).encode()).hexdigest()
+
+
+def save_hidden(od: OneDrive, store, progress=None) -> int:
+    """Writes the frame's hidden list to OneDrive and notes what was sent."""
+    hidden = store.hidden_ids()
+    if progress:
+        progress(f"Sending your choices to the frame ({len(hidden):,} photos hidden)…")
+    od.write_text(HIDDEN_FOLDER, HIDDEN_FILE, "\n".join(hidden) + ("\n" if hidden else ""))
+    store.set_meta("hidden_sent", hidden_fingerprint(hidden))
+    return len(hidden)
+
+
 def apply_all(od: OneDrive, store, backup_dir: str, progress, preview_path, workers: int = 4, year=None) -> dict:
     """Writes the pending rotations (for one year, or all), a few at once, then the hidden
     list. Returns a summary."""
@@ -596,7 +611,5 @@ def apply_all(od: OneDrive, store, backup_dir: str, progress, preview_path, work
     if stopped:
         return {"fixed": counts["fixed"], "skipped": counts["skipped"], "failed": counts["failed"],
                 "reset": counts["reset"], "hidden": len(store.hidden_ids()), "stopped": True}
-    hidden = store.hidden_ids()
-    progress(f"Saving the frame's hidden list ({len(hidden):,} photos)…")
-    od.write_text(HIDDEN_FOLDER, HIDDEN_FILE, "\n".join(hidden) + ("\n" if hidden else ""))
-    return {"fixed": fixed, "skipped": skipped, "failed": failed, "reset": counts["reset"], "hidden": len(hidden)}
+    hidden = save_hidden(od, store, progress)
+    return {"fixed": fixed, "skipped": skipped, "failed": failed, "reset": counts["reset"], "hidden": hidden}

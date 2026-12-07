@@ -4,6 +4,7 @@ Run it with run.bat (Windows) or `python review.py`, then use the page it opens 
 your browser. Everything runs on this computer.
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -45,6 +46,11 @@ if os.path.exists(CONFIG):
 
 od = OneDrive(config["client_id"], os.path.join(DATA, "token.json"))
 store = Store(os.path.join(DATA, "review.db"))
+BIG = os.path.join(DATA, "big")  # large previews for the full-screen viewer, kept for a while
+if store.get_meta("hidden_sent") is None:
+    # Before this version the list was only sent by Apply, which has been used: assume what's
+    # chosen now is what the frame has, so "not sent yet" only appears after a new change.
+    store.set_meta("hidden_sent", fixer.hidden_fingerprint(store.hidden_ids()))
 app = Flask(__name__, static_folder=None)
 
 
@@ -203,6 +209,7 @@ def api_signout():
 @app.get("/api/status")
 def api_status():
     pending = store.pending_rotations()
+    hidden = store.hidden_ids()
     year = request.args.get("year")
     return jsonify(
         year=year,
@@ -216,7 +223,8 @@ def api_status():
         total=job["total"],
         photos=store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"],
         to_rotate=len(pending),
-        to_hide=len(store.hidden_ids()),
+        to_hide=len(hidden),
+        frame_unsent=fixer.hidden_fingerprint(hidden) != store.get_meta("hidden_sent"),
         last_scan=store.get_meta("last_scan"),
         last_apply=store.get_meta("last_apply"),
         doc_model=store.get_meta("doc_model", "not run yet"),
@@ -236,6 +244,15 @@ def api_apply():
         return jsonify(error="Sign in first."), 400
     year = (request.get_json(silent=True) or {}).get("year")
     return jsonify(started=run_job("apply", lambda progress: do_apply(progress, year)))
+
+
+@app.post("/api/send_frame")
+def api_send_frame():
+    """Sends only your frame choices (the hidden list), without turning anything."""
+    if not od.signed_in:
+        return jsonify(error="Sign in first."), 400
+    return jsonify(started=run_job("Sending choices to the frame",
+                                   lambda progress: {"sent": fixer.save_hidden(od, store, progress)}))
 
 
 # ---- Gallery ----
@@ -269,28 +286,53 @@ def api_hide_many():
     """Hides (or shows) many photos on the frame at once, e.g. a whole folder."""
     body = request.get_json(silent=True)
     ids = body.get("ids") if isinstance(body, dict) else None
-    hide = body.get("hide") if isinstance(body, dict) else None
-    if not isinstance(ids, list) or not isinstance(hide, bool) or not all(isinstance(i, str) for i in ids) or len(ids) > 50000:
+    # hide: true (off the frame), false (on the frame), or null (back to the AI's suggestion).
+    if (not isinstance(ids, list) or not isinstance(body, dict) or "hide" not in body
+            or body["hide"] not in (True, False, None) or not all(isinstance(i, str) for i in ids) or len(ids) > 50000):
         return jsonify(error="That request wasn't understood. Reload the page and try again."), 400
-    store.executemany("UPDATE photos SET user_hide = ? WHERE id = ?", [(1 if hide else 0, i) for i in ids])
+    value = None if body["hide"] is None else (1 if body["hide"] else 0)
+    store.executemany("UPDATE photos SET user_hide = ? WHERE id = ?", [(value, i) for i in ids])
     return jsonify(ok=True, count=len(ids))
 
 
 @app.get("/big/<path:photo_id>")
 def big(photo_id):
     """A large version of a photo, straight from OneDrive, for the full-screen viewer."""
-    if not od.signed_in or not store.query("SELECT 1 FROM photos WHERE id = ?", (photo_id,)):
+    row = store.query("SELECT applied_rot, apply_note FROM photos WHERE id = ?", (photo_id,))
+    if not row:
         abort(404)
-    try:
-        r = od.request("GET", f"/me/drive/items/{quote(photo_id, safe='')}/thumbnails/0/c1600x1600/content",
-                       allow_redirects=True)
-    except Exception:  # noqa: BLE001 - shown as "couldn't load" in the viewer
-        abort(502)
-    if r.status_code != 200 or not r.content:
-        abort(404)
-    resp = app.response_class(r.content, mimetype=r.headers.get("Content-Type", "image/jpeg"))
-    resp.headers["Cache-Control"] = "private, max-age=600"
+    # Kept on disk, named by the photo and its turn, so a photo turned since is fetched afresh.
+    key = hashlib.sha1(f"{photo_id}|{row[0]['applied_rot']}|{row[0]['apply_note']}".encode()).hexdigest()
+    path = os.path.join(BIG, key + ".jpg")
+    if not os.path.exists(path):
+        if not od.signed_in:
+            abort(401)
+        try:
+            r = od.request("GET", f"/me/drive/items/{quote(photo_id, safe='')}/thumbnails/0/c1280x1280/content",
+                           allow_redirects=True)
+        except Exception:  # noqa: BLE001 - shown as "couldn't load" in the viewer
+            abort(502)
+        if r.status_code != 200 or not r.content:
+            abort(404)
+        os.makedirs(BIG, exist_ok=True)
+        tmp = path + ".part"
+        with open(tmp, "wb") as f:
+            f.write(r.content)
+        os.replace(tmp, path)
+        _trim_big()
+    resp = send_file(path, mimetype="image/jpeg", conditional=True)
+    resp.headers["Cache-Control"] = "private, max-age=3600"
     return resp
+
+
+def _trim_big(keep: int = 1500):
+    """Keeps the newest large previews (about 300 MB at most), deleting the oldest."""
+    try:
+        files = sorted((os.path.join(BIG, f) for f in os.listdir(BIG) if f.endswith(".jpg")), key=os.path.getmtime)
+        for f in files[:-keep]:
+            os.remove(f)
+    except OSError:
+        pass
 
 
 @app.get("/thumb/<path:photo_id>")
