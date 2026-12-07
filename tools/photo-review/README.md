@@ -13,6 +13,11 @@ the photo frame.
 - **No action means "this is right".** Just scroll past.
 - **Click** a photo to turn it a quarter-turn clockwise. Keep clicking until it's right.
 - **Right-click** a photo to hide or unhide it. **⟲** puts a photo back as it is in OneDrive.
+- **Choosing a selection for the frame** (e.g. 40 of 850 wedding photos): tick **Choose photos for
+  the frame**, press **Hide all** on the folder's heading, then click the photos you want to show.
+  **⤢** (or double-click) shows a photo large: **←/→** to step through, **Space** to put it on or take
+  it off the frame. Press **Apply** for that year to send the choice to the frame. Hidden photos stay
+  in OneDrive untouched.
 - **Your choices are saved as you go,** so you can stop and carry on another time.
 - **Nothing changes in OneDrive until you press Apply.**
 

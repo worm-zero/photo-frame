@@ -11,6 +11,7 @@ import threading
 import time
 import traceback
 import webbrowser
+from urllib.parse import quote
 
 import requests
 from flask import Flask, abort, jsonify, request, send_file, send_from_directory
@@ -261,6 +262,35 @@ def api_decide():
     body = request.get_json(force=True)
     store.decide(body["id"], rot=body.get("rot"), hide=body.get("hide"), reset=bool(body.get("reset")))
     return jsonify(ok=True)
+
+
+@app.post("/api/hide_many")
+def api_hide_many():
+    """Hides (or shows) many photos on the frame at once, e.g. a whole folder."""
+    body = request.get_json(silent=True)
+    ids = body.get("ids") if isinstance(body, dict) else None
+    hide = body.get("hide") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not isinstance(hide, bool) or not all(isinstance(i, str) for i in ids) or len(ids) > 50000:
+        return jsonify(error="That request wasn't understood. Reload the page and try again."), 400
+    store.executemany("UPDATE photos SET user_hide = ? WHERE id = ?", [(1 if hide else 0, i) for i in ids])
+    return jsonify(ok=True, count=len(ids))
+
+
+@app.get("/big/<path:photo_id>")
+def big(photo_id):
+    """A large version of a photo, straight from OneDrive, for the full-screen viewer."""
+    if not od.signed_in or not store.query("SELECT 1 FROM photos WHERE id = ?", (photo_id,)):
+        abort(404)
+    try:
+        r = od.request("GET", f"/me/drive/items/{quote(photo_id, safe='')}/thumbnails/0/c1600x1600/content",
+                       allow_redirects=True)
+    except Exception:  # noqa: BLE001 - shown as "couldn't load" in the viewer
+        abort(502)
+    if r.status_code != 200 or not r.content:
+        abort(404)
+    resp = app.response_class(r.content, mimetype=r.headers.get("Content-Type", "image/jpeg"))
+    resp.headers["Cache-Control"] = "private, max-age=600"
+    return resp
 
 
 @app.get("/thumb/<path:photo_id>")

@@ -36,7 +36,23 @@
   @media (prefers-color-scheme: dark) { .banner { background: #3b3115; color: #f3dc9b; } .banner.error { background: #4a1f1a; color: #f6b9ae; } }
   main { padding: 12px 16px 60px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
-  .folder { grid-column: 1 / -1; margin: 14px 0 2px; color: var(--muted); font-size: 13px; }
+  .folder { grid-column: 1 / -1; margin: 14px 0 2px; color: var(--muted); font-size: 13px; display: flex;
+            gap: 10px; align-items: center; flex-wrap: wrap; }
+  .folder b { color: var(--text); font-weight: 600; }
+  .folder button { padding: 2px 9px; font-size: 12px; }
+  body.pick .grid { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+  body.pick .tile.hidden img { opacity: .35; }
+  .viewer { max-width: none; width: 100vw; height: 100vh; max-height: none; margin: 0; padding: 0; border: 0;
+            background: #000; color: #fff; }
+  .viewer::backdrop { background: #000; }
+  .viewer img { position: absolute; inset: 0 0 64px 0; width: 100%; height: calc(100% - 64px); object-fit: contain; }
+  .viewer .vbar { position: absolute; inset: auto 0 0 0; height: 64px; display: flex; gap: 12px; align-items: center;
+                  padding: 0 16px; background: #111; flex-wrap: wrap; }
+  .viewer .vbar button { background: #222; color: #fff; border-color: #444; }
+  .viewer .vstate { font-weight: 700; padding: 4px 10px; border-radius: 6px; background: var(--ok); }
+  .viewer .vstate.off { background: #7a1d12; }
+  .viewer .vname { opacity: .8; flex: 1; min-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .viewer .vmsg { position: absolute; top: 45%; left: 0; right: 0; text-align: center; opacity: .7; }
   .tile { position: relative; aspect-ratio: 1; background: var(--tile); border: 1px solid var(--line);
           border-radius: 10px; overflow: hidden; cursor: pointer; user-select: none; }
   .tile img { width: 100%; height: 100%; object-fit: contain; transition: transform .18s ease; display: block; }
@@ -77,10 +93,24 @@
   <div class="banner" id="banner"></div>
 </header>
 <div class="tools">
-  <span><b>Click</b> a photo to turn it clockwise · <b>Right-click</b> to hide or unhide · <b>⟲</b> puts it back as it was</span>
+  <span id="howto"></span>
+  <label><input type="checkbox" id="pickMode"> Choose photos for the frame</label>
   <label><input type="checkbox" id="onlyChanges"> Only show photos that will change</label>
 </div>
 <main><div class="grid" id="grid"></div></main>
+
+<dialog id="viewer" class="viewer" tabindex="-1">
+  <img id="vImg" alt="">
+  <div class="vmsg" id="vMsg"></div>
+  <div class="vbar">
+    <button id="vPrev" title="Previous (←)">←</button>
+    <button id="vNext" title="Next (→)">→</button>
+    <button id="vToggle" title="Put on or take off the frame (Space)"></button>
+    <span class="vstate" id="vState"></span>
+    <span class="vname" id="vName"></span>
+    <button id="vClose" title="Close (Esc)">Close</button>
+  </div>
+</dialog>
 
 <dialog id="signinDlg">
   <h3 style="margin-top:0">Sign in to OneDrive</h3>
@@ -216,20 +246,64 @@ async function loadYear(y) {
 }
 
 // ---------- Grid ----------
+let shownList = [];  // the photos on screen, in order (for the viewer's ← and →)
+
 function render() {
   const grid = $("grid"); grid.innerHTML = "";
   const only = $("onlyChanges").checked;
-  let lastFolder = null, shown = 0;
-  for (const p of photos) {
-    if (only && !(p.rot !== p.applied_rot || p.hide)) continue;
-    if (p.folder !== lastFolder) {
-      const f = document.createElement("div"); f.className = "folder"; f.textContent = p.folder;
-      grid.appendChild(f); lastFolder = p.folder;
-    }
-    grid.appendChild(tile(p)); shown++;
+  // Each folder's photos together (in date order), folders in order of their first photo.
+  const first = {};
+  for (const p of photos) if (!(p.folder in first)) first[p.folder] = Object.keys(first).length;
+  const list = photos.filter((p) => !only || p.rot !== p.applied_rot || p.hide)
+    .sort((a, b) => first[a.folder] - first[b.folder]);
+  shownList = list;
+  let lastFolder = null;
+  for (const p of list) {
+    if (p.folder !== lastFolder) { grid.appendChild(folderHead(p.folder)); lastFolder = p.folder; }
+    grid.appendChild(tile(p));
   }
-  if (!shown) grid.innerHTML = `<div class="empty">${only ? "Nothing will change in " + year + "." : "No photos."}</div>`;
+  if (!list.length) grid.innerHTML = `<div class="empty">${only ? "Nothing will change in " + year + "." : "No photos."}</div>`;
+  updateCounts();
 }
+
+function folderHead(folder) {
+  const f = document.createElement("div"); f.className = "folder"; f.dataset.folder = folder;
+  const name = document.createElement("b"); name.textContent = folder.split("/").slice(1).join("/") || folder;
+  name.title = folder;
+  const count = document.createElement("span"); count.className = "fcount";
+  const hideAll = document.createElement("button"); hideAll.textContent = "Hide all";
+  hideAll.title = "Take every photo in this folder off the frame (then show just the ones you want)";
+  hideAll.onclick = () => setFolder(folder, true);
+  const showAll = document.createElement("button"); showAll.textContent = "Show all";
+  showAll.title = "Put every photo in this folder on the frame";
+  showAll.onclick = () => setFolder(folder, false);
+  f.append(name, count, hideAll, showAll);
+  return f;
+}
+
+function updateCounts() {
+  document.querySelectorAll(".folder").forEach((f) => {
+    const all = photos.filter((p) => p.folder === f.dataset.folder);
+    const on = all.filter((p) => !p.hide).length;
+    f.querySelector(".fcount").textContent = `${n(on)} of ${n(all.length)} on the frame`;
+  });
+}
+
+async function setFolder(folder, hide) {
+  const all = photos.filter((p) => p.folder === folder);
+  const change = all.filter((p) => !!p.hide !== hide);
+  if (!change.length) return;
+  const what = hide ? `Take all ${n(all.length)} photos in "${folder.split("/").pop()}" off the frame?\n\nThen click the ones you want to show (with "Choose photos for the frame" ticked).`
+                    : `Put all ${n(all.length)} photos in "${folder.split("/").pop()}" on the frame?`;
+  if (!confirm(what + "\n\nNothing reaches the frame until you press Apply.")) return;
+  const r = await api("/api/hide_many", { ids: change.map((p) => p.id), hide });
+  if (r.error) { alert(r.error); return; }
+  for (const p of change) { p.user_hide = hide ? 1 : 0; p.hide = hide ? 1 : 0; const t = tileOf(p); if (t) paint(t, p); }
+  updateCounts(); refreshStatus(); loadYears();
+}
+
+const tileOf = (p) => document.querySelector(`.tile[data-id="${CSS.escape(p.id)}"]`);
+const picking = () => $("pickMode").checked;
 
 function tile(p) {
   const t = document.createElement("div");
@@ -244,9 +318,12 @@ function tile(p) {
   reset.onclick = (e) => { e.stopPropagation(); decide(p, { reset: true }); };
   const hide = document.createElement("button"); hide.textContent = "✕"; hide.title = "Hide or unhide";
   hide.onclick = (e) => { e.stopPropagation(); decide(p, { hide: !p.hide }); };
-  acts.append(reset, hide);
+  const view = document.createElement("button"); view.textContent = "⤢"; view.title = "See it large";
+  view.onclick = (e) => { e.stopPropagation(); openViewer(p); };
+  acts.append(view, reset, hide);
   t.appendChild(acts);
-  t.onclick = () => decide(p, { rot: (p.rot + 90) % 360 });
+  t.onclick = () => picking() ? decide(p, { hide: !p.hide }) : decide(p, { rot: (p.rot + 90) % 360 });
+  t.ondblclick = (e) => { if (picking()) { e.preventDefault(); openViewer(p); } };
   t.oncontextmenu = (e) => { e.preventDefault(); decide(p, { hide: !p.hide }); };
   paint(t, p);
   return t;
@@ -279,14 +356,73 @@ async function decide(p, change) {
   if (change.reset) { p.user_rot = 0; p.rot = 0; }
   if (change.rot !== undefined) { p.user_rot = change.rot; p.rot = change.rot; }
   if (change.hide !== undefined) { p.user_hide = change.hide ? 1 : 0; p.hide = change.hide ? 1 : 0; }
-  const t = document.querySelector(`.tile[data-id="${CSS.escape(p.id)}"]`);
+  const t = tileOf(p);
   if (t) paint(t, p);
+  if (change.hide !== undefined) { updateCounts(); if (vIndex >= 0) showViewer(); }
   await api("/api/decide", { id: p.id, ...change });
   clearTimeout(decide.timer);
   decide.timer = setTimeout(() => { refreshStatus(); loadYears(); }, 800);
 }
 
 $("onlyChanges").onchange = render;
+
+// ---------- Choosing for the frame ----------
+function setMode() {
+  document.body.classList.toggle("pick", picking());
+  $("howto").innerHTML = picking()
+    ? "<b>Click</b> a photo to put it on or take it off the frame · <b>Double-click</b> or <b>⤢</b> to see it large · Faded = not on the frame"
+    : "<b>Click</b> a photo to turn it clockwise · <b>Right-click</b> to hide or unhide · <b>⤢</b> to see it large · <b>⟲</b> puts it back as it was";
+  try { localStorage.setItem("pickMode", picking() ? "1" : ""); } catch (e) {}
+}
+$("pickMode").checked = localStorage.getItem("pickMode") === "1";
+$("pickMode").onchange = setMode;
+setMode();
+
+// ---------- Full-screen viewer ----------
+let vIndex = -1;
+function openViewer(p) {
+  vIndex = shownList.indexOf(p);
+  if (vIndex < 0) return;
+  $("viewer").showModal();
+  $("viewer").focus();  // keys go to the viewer, not to whichever button has focus
+  showViewer();
+}
+function showViewer() {
+  const p = shownList[vIndex];
+  if (!p) return;
+  if ($("vImg").dataset.id !== p.id) {
+    $("vImg").dataset.id = p.id;
+    $("vImg").style.visibility = "hidden"; $("vMsg").textContent = "Loading…";
+    $("vImg").src = "/big/" + encodeURIComponent(p.id);
+  }
+  $("vImg").style.transform = `rotate(${p.rot}deg)`;
+  $("vState").textContent = p.hide ? "Not on the frame" : "On the frame";
+  $("vState").className = "vstate" + (p.hide ? " off" : "");
+  $("vToggle").textContent = p.hide ? "Put on the frame (Space)" : "Take off the frame (Space)";
+  $("vName").textContent = `${vIndex + 1} of ${shownList.length} · ${p.folder.split("/").pop()}/${p.name}`;
+  // Fetch the next one in the background so stepping through is quick.
+  const next = shownList[vIndex + 1];
+  if (next) (new Image()).src = "/big/" + encodeURIComponent(next.id);
+}
+$("vImg").onload = () => { $("vImg").style.visibility = ""; $("vMsg").textContent = ""; };
+$("vImg").onerror = () => { $("vMsg").textContent = "Couldn't load a large version of this photo (is OneDrive reachable?)."; };
+const step = (d) => { if (shownList[vIndex + d]) { vIndex += d; showViewer(); } };
+$("vPrev").onclick = () => step(-1);
+$("vNext").onclick = () => step(1);
+$("vToggle").onclick = () => { const p = shownList[vIndex]; if (p) decide(p, { hide: !p.hide }); };
+$("vClose").onclick = () => $("viewer").close();
+$("viewer").addEventListener("close", () => {
+  const p = shownList[vIndex]; vIndex = -1;
+  const t = p && tileOf(p); if (t) t.scrollIntoView({ block: "nearest" });
+});
+// Buttons in the viewer don't keep the focus, so Space never "clicks" one of them as well.
+document.querySelectorAll("#viewer button").forEach((b) => b.addEventListener("mousedown", (e) => e.preventDefault()));
+$("viewer").addEventListener("keyup", (e) => { if (e.key === " ") e.preventDefault(); });
+$("viewer").addEventListener("keydown", (e) => {
+  if (e.key === "ArrowRight") { e.preventDefault(); step(1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); step(-1); }
+  else if (e.key === " " || e.key.toLowerCase() === "h") { e.preventDefault(); $("vToggle").click(); }
+});
 
 (async () => { await refreshStatus(); await loadYears(); await loadYear(year); })();
 </script>
