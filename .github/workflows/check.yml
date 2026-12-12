@@ -33,7 +33,10 @@ jobs:
           set -o pipefail
           gradle --no-daemon assembleRelease 2>&1 | tee build.log || {
             # Show compiler errors as annotations, which can be read without signing in.
-            grep -iE '^e: |error:|what went wrong|^> |lint found' build.log | head -40 | while IFS= read -r line; do echo "::error::$line"; done
+            # GitHub keeps only a few annotations per step, so send the key lines as one message.
+            msg=$( { grep -iE '^e: |error:|what went wrong|lint found' build.log | head -25; echo '--- end of log ---'; tail -40 build.log; } \
+                   | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}' )
+            echo "::error::$msg"
             exit 1
           }
           grep -E '^w: ' build.log | head -30 | while IFS= read -r line; do echo "::warning::$line"; done
