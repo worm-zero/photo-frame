@@ -39,7 +39,7 @@ jobs:
             echo "::error::$msg"
             exit 1
           }
-          grep -E '^w: ' build.log | head -30 | while IFS= read -r line; do echo "::warning::$line"; done
+          grep -E '^w: ' build.log | head -30 | while IFS= read -r line; do echo "::warning::$line"; done || true
 
       - name: Remove the signing key
         if: always()
