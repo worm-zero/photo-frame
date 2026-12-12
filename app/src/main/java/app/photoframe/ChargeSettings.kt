@@ -1,6 +1,8 @@
 package app.photoframe
 
+import android.annotation.SuppressLint
 import android.content.Intent
+import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
@@ -52,10 +54,7 @@ class ChargeFragment : BaseSettingsFragment() {
                 Charger.schedule(requireContext(), 5_000L)
                 if (!on && p.plugHost.isNotBlank()) {
                     // Turning control off: leave the plug on, so the tablet charges as normal.
-                    val host = p.plugHost
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        runCatching { Charger.rpc(host, "Switch.Set", org.json.JSONObject().put("id", 0).put("on", true)) }
-                    }
+                    plugOnAfterwards(p.plugHost, "Charging control is off, but the plug couldn't be switched back on")
                 }
                 refresh()
             }
@@ -102,6 +101,11 @@ class ChargeFragment : BaseSettingsFragment() {
     }
 
     private fun setPlug(host: String, name: String) {
+        val old = p.plugHost
+        if (old.isNotBlank() && old != host) {
+            // Leave the previous plug on, so whatever is in it isn't left without power.
+            plugOnAfterwards(old, "The previous plug couldn't be switched back on")
+        }
         p.plugHost = host
         p.plugName = name
         p.plugConfiguredHost = ""  // set the plug's own safety net at the next check
@@ -109,6 +113,30 @@ class ChargeFragment : BaseSettingsFragment() {
         p.chargeNote = ""
         Charger.schedule(requireContext(), 5_000L)
         refresh()
+        if (host.isNotBlank() && name.isBlank()) {
+            // Learn the plug's own name, so it can be found again if its address changes.
+            lifecycleScope.launch {
+                val id = withContext(Dispatchers.IO) { runCatching { Charger.deviceId(host) } }
+                val got = id.getOrNull().orEmpty()
+                if (got.isNotBlank() && p.plugHost == host) {
+                    p.plugName = got
+                } else if (id.isFailure && isAdded) {
+                    toast("Saved, but no Shelly plug answered at $host: ${id.exceptionOrNull()?.message}")
+                }
+                if (isAdded) refresh()
+            }
+        }
+    }
+
+    /** Switches a plug on in the background; shows [failNote] if it can't. */
+    private fun plugOnAfterwards(host: String, failNote: String) {
+        val ctx = requireContext().applicationContext
+        lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { Charger.switchNow(host, true) } }
+            if (r.isFailure) {
+                android.widget.Toast.makeText(ctx, "$failNote: ${r.exceptionOrNull()?.message}", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun find() {
@@ -129,7 +157,8 @@ class ChargeFragment : BaseSettingsFragment() {
                 else -> MaterialAlertDialogBuilder(requireContext())
                     .setTitle(if (found.size == 1) "Use this plug?" else "Which plug charges the tablet?")
                     .setItems(found.map { "${it.name}\n${it.host}" }.toTypedArray()) { _, which ->
-                        setPlug(found[which].host, found[which].name)
+                        // Saved with the plug's own id as its name (asked from the plug itself).
+                        setPlug(found[which].host, "")
                         toast("Plug set. Test it below to check.")
                     }
                     .setNegativeButton("Cancel", null)
@@ -180,7 +209,9 @@ class ChargeFragment : BaseSettingsFragment() {
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle("The plug is ${if (isOn) "on" else "off"}")
                 .setMessage("Switch it ${if (isOn) "off" else "on"}? The tablet should show it " +
-                    "${if (isOn) "stops" else "starts"} charging within a few seconds. The frame puts it right at its next check.")
+                    "${if (isOn) "stops" else "starts"} charging within a few seconds. Afterwards the frame " +
+                    "switches it as usual when the battery reaches ${p.chargeLow}% or ${p.chargeHigh}% " +
+                    "(and the plug switches itself back on after ${Charger.AUTO_ON_HOURS} hours).")
                 .setPositiveButton("Switch ${if (isOn) "off" else "on"}") { _, _ -> switchPlug(host, !isOn) }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -190,11 +221,7 @@ class ChargeFragment : BaseSettingsFragment() {
     private fun switchPlug(host: String, on: Boolean) {
         val ctx = requireContext().applicationContext
         lifecycleScope.launch {
-            val r = withContext(Dispatchers.IO) {
-                runCatching {
-                    Charger.rpc(host, "Switch.Set", org.json.JSONObject().put("id", 0).put("on", on))
-                }
-            }
+            val r = withContext(Dispatchers.IO) { runCatching { Charger.switchNow(host, on) } }
             if (!isAdded) return@launch
             r.onFailure { toast("Couldn't switch the plug: ${it.message}"); return@launch }
             delay(4000)  // give the tablet a moment to notice the power
@@ -218,14 +245,22 @@ class ChargeFragment : BaseSettingsFragment() {
             .setSingleChoiceItems(options.map { "$it%" }.toTypedArray(), current) { d, which ->
                 if (low) p.chargeLow = options[which] else p.chargeHigh = options[which]
                 d.dismiss()
+                Charger.schedule(requireContext(), 5_000L)
                 refresh()
             }
             .setNegativeButton("Cancel", null)
             .show()
     }
 
+    @SuppressLint("BatteryLife")  // not a Play Store app; the frame needs this to work overnight
     private fun allowBackground() {
-        // Opens the list where Photo Frame can be set to "Don't optimise" / "Unrestricted".
-        open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        val ctx = requireContext()
+        try {
+            // A one-tap "Allow" from Android.
+            startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+        } catch (_: Exception) {
+            // Otherwise the list, where Photo Frame can be set to "Don't optimise" / "Unrestricted".
+            open(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 }

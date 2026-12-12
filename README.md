@@ -104,7 +104,23 @@ also keeps your settings and sign-in.
   rather than after the timeout.
 - **Battery settings:** set Photo Frame's battery use to **Unrestricted** if the tablet offers
   it, so Android doesn't pause it.
-- **Charge limit:** if the tablet can stop charging at 80–85%, turn that on as well.
+- **Charge limit:** if the tablet can stop charging at 80–85%, turn that on as well. If it
+  can't, a **Shelly Plus Plug** can do it instead (see below).
+
+**Charging with a Shelly plug** (optional)
+
+If the tablet can't limit its own charging, plug its charger into a Shelly Plus Plug (Gen2 or
+later) on the same Wi-Fi. In Photo Frame settings → **Charging with a Shelly plug**:
+
+1. Tap **Find the plug** (or type its IP address from the Shelly app).
+2. Tap **Test the plug** to check the tablet starts and stops charging.
+3. Turn on **Control charging with the plug**, and tap **Let the frame work in the background**.
+
+The frame switches the plug on when the battery falls to 30% and off at 80% (both adjustable),
+checking every 5–15 minutes. It talks to the plug only on your home network, with no Shelly
+account. It also sets the plug to switch itself back on 6 hours after being switched off, and
+to come on after a power cut, so the tablet still charges if the frame ever stops working. Turn
+off the plug's login protection in the Shelly app, or the frame can't control it.
 - **Make Photo Frame the home screen** (optional): the frame then starts by itself after a
   power cut. You can switch back in Android settings at any time.
 

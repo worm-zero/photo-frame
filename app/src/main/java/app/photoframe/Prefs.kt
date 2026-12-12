@@ -119,6 +119,9 @@ class Prefs(context: Context) {
     var plugConfiguredHost: String
         get() = sp.getString("plugConfiguredHost", "") ?: ""
         set(v) { sp.edit().putString("plugConfiguredHost", v).apply() }
+    var plugConfiguredAt: Long
+        get() = sp.getLong("plugConfiguredAt", 0L)
+        set(v) { sp.edit().putLong("plugConfiguredAt", v).apply() }
     var chargeLow: Int
         get() = sp.getInt("chargeLow", 30)
         set(v) { sp.edit().putInt("chargeLow", v).apply() }
