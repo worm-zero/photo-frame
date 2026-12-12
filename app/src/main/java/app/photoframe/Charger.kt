@@ -39,11 +39,11 @@ object Charger {
     private const val TAG = "PhotoFrame"
     private const val CHECK_EVERY_MS = 15 * 60_000L
     private const val CHECK_SOON_MS = 5 * 60_000L      // near a level, so it doesn't overshoot much
-    private const val SETTLE_MS = 6_000L               // time for the tablet to notice power on/off
+    private const val SETTLE_MS = 15_000L              // longest wait for the tablet to notice power on/off
     private const val RECHECK_CONFIG_MS = 24 * 3600_000L
 
     /** The plug switches itself back on this long after being switched off (a safety net). */
-    const val AUTO_ON_HOURS = 6
+    const val AUTO_ON_HOURS = 3
 
     data class Battery(val percent: Int, val onPower: Boolean)
 
@@ -105,52 +105,63 @@ object Charger {
         val b = battery(ctx) ?: return note(prefs, "Couldn't read the battery level.", problem = true)
         if (prefs.plugHost.isBlank()) return note(prefs, "No plug set up yet.")
         val state = "Battery ${b.percent}%, ${if (b.onPower) "charging" else "not charging"}"
-        val want: Boolean? = when {
-            b.percent <= prefs.chargeLow && !b.onPower -> true    // running low and not charging: switch on
-            b.percent >= prefs.chargeHigh && b.onPower -> false   // charged enough and still charging: switch off
-            else -> null                                          // nothing to change
-        }
-        if (!onWifi(ctx)) {
-            return note(
-                prefs,
-                "$state. The tablet's Wi-Fi was asleep, so the plug couldn't be reached " +
-                    "(it switches itself back on after $AUTO_ON_HOURS hours anyway).",
-                problem = want == true,
-            )
-        }
+        val wifi = onWifi(ctx)
         return try {
-            act(ctx, prefs, b, want, state)
+            act(ctx, prefs, b, state).also { prefs.chargeFailures = 0 }
         } catch (e: Exception) {
             // The plug may have a new address (e.g. after a router restart): look for it again.
-            if (e !is PlugAnswered && rediscover(ctx)) {
+            if (wifi && e !is PlugAnswered && rediscover(ctx)) {
                 try {
-                    return act(ctx, prefs, b, want, state) + " (Found the plug at its new address, ${prefs.plugHost}.)"
+                    prefs.chargeFailures = 0
+                    return act(ctx, prefs, b, state) + " (Found the plug at its new address, ${prefs.plugHost}.)"
                 } catch (_: Exception) {
                 }
             }
             Log.w(TAG, "Charging control failed", e)
-            note(prefs, "$state. Couldn't reach the plug: ${e.message}", problem = true)
+            val fails = prefs.chargeFailures + 1
+            prefs.chargeFailures = fails
+            val why = if (!wifi) "the tablet's Wi-Fi was asleep or paused" else e.message
+            // Android can pause the network briefly at night, so a single miss isn't a problem
+            // unless the battery needed the plug switching.
+            val needed = (b.percent <= prefs.chargeLow && !b.onPower) || (b.percent >= prefs.chargeHigh && b.onPower)
+            note(prefs, "$state. Couldn't reach the plug ($why). It switches itself back on after " +
+                "$AUTO_ON_HOURS hours anyway.", quiet = !needed && fails < 3, problem = needed || fails >= 3)
         }
     }
 
-    private fun act(ctx: Context, prefs: Prefs, b: Battery, want: Boolean?, state: String): String {
+    private fun act(ctx: Context, prefs: Prefs, b: Battery, state: String): String {
         val host = prefs.plugHost
-        val safetyNet = ensureConfigured(ctx)
+        if (prefs.plugName.isBlank()) {
+            // Learn the plug's own name, so it can be found again if its address changes.
+            runCatching { deviceId(host) }.getOrNull()?.takeIf { it.isNotBlank() }?.let { prefs.plugName = it }
+        }
+        ensureConfigured(ctx)
+        // Decide on what the plug itself says, so a tablet that reports "not charging" when
+        // full can't leave the plug on for good.
+        val plugOn = plugIsOn(host)
+        val want: Boolean? = when {
+            b.percent <= prefs.chargeLow && !plugOn -> true     // running low: switch on
+            b.percent >= prefs.chargeHigh && plugOn -> false    // charged enough: switch off
+            else -> null                                        // nothing to change
+        }
         if (want == null) {
-            // Nothing to switch, but make sure the plug is reachable and the charger is in it.
-            val on = plugIsOn(host)
-            if (on && !b.onPower && b.percent < prefs.chargeHigh) {
+            if (plugOn && !b.onPower && b.percent < prefs.chargeHigh) {
                 return note(prefs, "$state, but the plug is on. Is the tablet's charger plugged into this plug?", problem = true)
+            }
+            if (!plugOn && b.onPower) {
+                return note(prefs, "$state, but the plug is off. Is the tablet charging from somewhere else?", problem = true)
             }
             return note(prefs, "$state. Nothing to change.", quiet = true)
         }
-        val params = JSONObject().put("id", 0).put("on", want)
-        // If the plug's own "back on after a while" couldn't be set, ask for it with this switch-off.
-        if (!want && !safetyNet) params.put("toggle_after", AUTO_ON_HOURS * 3600.0)
-        rpc(host, "Switch.Set", params)
-        // Check the tablet noticed, so a charger that isn't in this plug doesn't go unnoticed.
-        Thread.sleep(SETTLE_MS)
-        val after = battery(ctx)
+        switch(host, want)
+        // Check the tablet noticed (some take a while), so a charger that isn't in this plug
+        // doesn't go unnoticed.
+        var after = battery(ctx)
+        val until = SystemClock.elapsedRealtime() + SETTLE_MS
+        while (after != null && after.onPower != want && SystemClock.elapsedRealtime() < until) {
+            Thread.sleep(1000)
+            after = battery(ctx)
+        }
         if (after != null && after.onPower != want) {
             return note(
                 prefs,
@@ -163,6 +174,16 @@ object Charger {
         }
         return note(prefs, if (want) "Battery ${b.percent}%: switched the plug on to charge."
                            else "Battery ${b.percent}%: switched the plug off.")
+    }
+
+    /**
+     * Switches the plug. Every switch-off also tells the plug to come back on by itself after
+     * [AUTO_ON_HOURS] hours, so the tablet can't be left without power, whatever happens next.
+     */
+    private fun switch(host: String, on: Boolean) {
+        val params = JSONObject().put("id", 0).put("on", on)
+        if (!on) params.put("toggle_after", AUTO_ON_HOURS * 3600.0)
+        rpc(host, "Switch.Set", params)
     }
 
     private fun note(prefs: Prefs, text: String, quiet: Boolean = false, problem: Boolean = false): String {
@@ -179,21 +200,21 @@ object Charger {
 
     /**
      * Sets the plug's own safety net (back on [AUTO_ON_HOURS] after being switched off, and on
-     * after a power cut), and checks it once a day in case it was changed in the Shelly app.
-     * Returns whether the safety net is known to be in place. If the plug refuses it, the
-     * plug is still switched.
+     * after a power cut), checking it once a day in case it was changed in the Shelly app.
+     * Returns whether it's in place. If the plug refuses, that's remembered for a day, and
+     * the plug is still switched (each switch-off carries its own "back on" timer anyway).
      */
     private fun ensureConfigured(ctx: Context): Boolean {
         val prefs = (ctx.applicationContext as FrameApp).prefs
         if (prefs.plugConfiguredHost == prefs.plugHost &&
             System.currentTimeMillis() - prefs.plugConfiguredAt < RECHECK_CONFIG_MS
-        ) return true
-        return try {
+        ) return prefs.plugConfigOk
+        val ok = try {
             val current = rpc(prefs.plugHost, "Switch.GetConfig", JSONObject().put("id", 0))
-            val ok = current.optBoolean("auto_on") &&
-                current.optDouble("auto_on_delay", 0.0) in 1.0..(AUTO_ON_HOURS * 3600.0) &&
+            val good = current.optBoolean("auto_on") &&
+                current.optDouble("auto_on_delay", 0.0) in 1800.0..(AUTO_ON_HOURS * 3600.0) &&
                 current.optString("initial_state") == "on" && !current.optBoolean("auto_off")
-            if (!ok) {
+            if (!good) {
                 val config = JSONObject()
                     .put("auto_on", true)
                     .put("auto_on_delay", AUTO_ON_HOURS * 3600.0)
@@ -201,13 +222,15 @@ object Charger {
                     .put("initial_state", "on")
                 rpc(prefs.plugHost, "Switch.SetConfig", JSONObject().put("id", 0).put("config", config))
             }
-            prefs.plugConfiguredHost = prefs.plugHost
-            prefs.plugConfiguredAt = System.currentTimeMillis()
             true
         } catch (e: PlugAnswered) {
             Log.w(TAG, "Couldn't set the plug's safety net", e)
             false
         }
+        prefs.plugConfiguredHost = prefs.plugHost
+        prefs.plugConfiguredAt = System.currentTimeMillis()
+        prefs.plugConfigOk = ok
+        return ok
     }
 
     /** Whether the plug is on now, as the plug itself reports it. */
@@ -219,9 +242,7 @@ object Charger {
      * send opposite commands at the same moment.
      */
     @Synchronized
-    fun switchNow(host: String, on: Boolean) {
-        rpc(host, "Switch.Set", JSONObject().put("id", 0).put("on", on))
-    }
+    fun switchNow(host: String, on: Boolean) = switch(host, on)
 
     /** The plug's own name (e.g. shellyplusplugukm-a1b2c3d4e5f6); also confirms it's a Gen2 Shelly. */
     fun deviceId(host: String): String = rpc(host, "Shelly.GetDeviceInfo").optString("id")
@@ -277,13 +298,16 @@ object Charger {
             }
             val text = readBody(input, field("Content-Length")?.toIntOrNull()).toString(Charsets.UTF_8)
             val json = try { JSONObject(text) } catch (_: Exception) { null }
-            // A Shelly answers with its own name in "src" (or an "error"); anything else isn't the plug.
-            val isShelly = json != null && (json.has("src") || json.has("error"))
-            if (status == 401 && (isShelly || field("WWW-Authenticate")?.contains("digest", ignoreCase = true) == true)) {
+            // A Shelly answers with its own name in "src", or a JSON-RPC error with a numeric code;
+            // anything else isn't the plug.
+            val err = json?.optJSONObject("error")
+            val isShelly = json != null && (json.optString("src").isNotBlank() || (err != null && err.has("code")))
+            // A Shelly's password prompt names the plug (realm "shelly…"); a router's doesn't.
+            if (status == 401 && (isShelly || field("WWW-Authenticate")?.contains("shelly", ignoreCase = true) == true)) {
                 throw PlugAnswered("the plug has a password. In the Shelly app, turn off the plug's login protection.")
             }
             if (json == null || !isShelly) throw IOException("the device at $host isn't answering like a Shelly plug")
-            json.optJSONObject("error")?.let { throw PlugAnswered("the plug said: ${it.optString("message")}") }
+            err?.let { throw PlugAnswered("the plug said: ${it.optString("message")}") }
             if (status !in 200..299) throw PlugAnswered("the plug answered with error $status")
             return json.optJSONObject("result") ?: JSONObject()
         }

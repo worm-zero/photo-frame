@@ -118,8 +118,10 @@ later) on the same Wi-Fi. In Photo Frame settings → **Charging with a Shelly p
 
 The frame switches the plug on when the battery falls to 30% and off at 80% (both adjustable),
 checking every 5–15 minutes. It talks to the plug only on your home network, with no Shelly
-account. It also sets the plug to switch itself back on 6 hours after being switched off, and
-to come on after a power cut, so the tablet still charges if the frame ever stops working. Turn
+account. Whenever it switches the plug off, the plug is also told to switch itself back on
+within 3 hours, and to come on after a power cut, so the tablet still charges if the frame
+ever stops working or loses Wi-Fi. (Overnight, that can mean a short top-up before the battery
+reaches 30%: that's expected.) Turn
 off the plug's login protection in the Shelly app, or the frame can't control it.
 - **Make Photo Frame the home screen** (optional): the frame then starts by itself after a
   power cut. You can switch back in Android settings at any time.

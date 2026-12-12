@@ -122,6 +122,12 @@ class Prefs(context: Context) {
     var plugConfiguredAt: Long
         get() = sp.getLong("plugConfiguredAt", 0L)
         set(v) { sp.edit().putLong("plugConfiguredAt", v).apply() }
+    var plugConfigOk: Boolean
+        get() = sp.getBoolean("plugConfigOk", false)
+        set(v) { sp.edit().putBoolean("plugConfigOk", v).apply() }
+    var chargeFailures: Int
+        get() = sp.getInt("chargeFailures", 0)
+        set(v) { sp.edit().putInt("chargeFailures", v).apply() }
     var chargeLow: Int
         get() = sp.getInt("chargeLow", 30)
         set(v) { sp.edit().putInt("chargeLow", v).apply() }

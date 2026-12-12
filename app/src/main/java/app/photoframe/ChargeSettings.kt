@@ -19,12 +19,14 @@ import kotlinx.coroutines.withContext
 /** One line for the main settings page. */
 fun chargeSummary(app: FrameApp): String {
     val p = app.prefs
+    val exempt = app.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(app.packageName) == true
     val b = Charger.battery(app)
     val level = b?.let { "Battery ${it.percent}%${if (it.onPower) ", charging" else ""}" } ?: "Battery level unknown"
     return when {
         !p.chargeEnabled -> "Off. $level"
         p.plugHost.isBlank() -> "On, but no plug set up yet. $level"
         p.chargeProblem -> "Problem: ${p.chargeNote}"
+        !exempt -> "Needs permission to work in the background. Tap to fix. $level"
         else -> "On: charges from ${p.chargeLow}% to ${p.chargeHigh}%. $level"
     }
 }
@@ -78,11 +80,15 @@ class ChargeFragment : BaseSettingsFragment() {
         val ctx = requireContext()
         val b = Charger.battery(ctx)
         val level = b?.let { "Battery ${it.percent}%, ${if (it.onPower) "charging" else "not charging"}." } ?: "Battery level unknown."
+        val pm0 = ctx.getSystemService(PowerManager::class.java)
+        val exempt = pm0?.isIgnoringBatteryOptimizations(ctx.packageName) == true
         status.summary = when {
             !p.chargeEnabled -> "Off. $level"
+            !exempt -> "Needs one more permission: tap \"Let the frame work in the background\" below, " +
+                "or Android may stop the checks overnight. $level"
             p.plugHost.isBlank() -> "On, but no plug set up yet: tap Find the plug. $level"
             p.chargeNote.isNotEmpty() -> "$level\nLast: ${p.chargeNote} (${dateTime(p.chargeNoteAt)})"
-            else -> "$level Checks every 15 minutes."
+            else -> "$level Checks every 5–15 minutes."
         }
         address.summary = when {
             p.plugHost.isBlank() -> "Not set. Tap Find the plug, or type its address"
@@ -131,12 +137,15 @@ class ChargeFragment : BaseSettingsFragment() {
     /** Switches a plug on in the background; shows [failNote] if it can't. */
     private fun plugOnAfterwards(host: String, failNote: String) {
         val ctx = requireContext().applicationContext
-        lifecycleScope.launch {
-            val r = withContext(Dispatchers.IO) { runCatching { Charger.switchNow(host, true) } }
+        // Not tied to this page, so it finishes even if the page is closed.
+        Thread {
+            val r = runCatching { Charger.switchNow(host, true) }
             if (r.isFailure) {
-                android.widget.Toast.makeText(ctx, "$failNote: ${r.exceptionOrNull()?.message}", android.widget.Toast.LENGTH_LONG).show()
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    android.widget.Toast.makeText(ctx, "$failNote: ${r.exceptionOrNull()?.message}", android.widget.Toast.LENGTH_LONG).show()
+                }
             }
-        }
+        }.start()
     }
 
     private fun find() {
@@ -157,8 +166,8 @@ class ChargeFragment : BaseSettingsFragment() {
                 else -> MaterialAlertDialogBuilder(requireContext())
                     .setTitle(if (found.size == 1) "Use this plug?" else "Which plug charges the tablet?")
                     .setItems(found.map { "${it.name}\n${it.host}" }.toTypedArray()) { _, which ->
-                        // Saved with the plug's own id as its name (asked from the plug itself).
-                        setPlug(found[which].host, "")
+                        // The announced name is normally the plug's own id; the frame confirms it later.
+                        setPlug(found[which].host, found[which].name)
                         toast("Plug set. Test it below to check.")
                     }
                     .setNegativeButton("Cancel", null)
@@ -211,7 +220,7 @@ class ChargeFragment : BaseSettingsFragment() {
                 .setMessage("Switch it ${if (isOn) "off" else "on"}? The tablet should show it " +
                     "${if (isOn) "stops" else "starts"} charging within a few seconds. Afterwards the frame " +
                     "switches it as usual when the battery reaches ${p.chargeLow}% or ${p.chargeHigh}% " +
-                    "(and the plug switches itself back on after ${Charger.AUTO_ON_HOURS} hours).")
+                    "(after switching off, the plug switches itself back on within ${Charger.AUTO_ON_HOURS} hours).")
                 .setPositiveButton("Switch ${if (isOn) "off" else "on"}") { _, _ -> switchPlug(host, !isOn) }
                 .setNegativeButton("Cancel", null)
                 .show()
@@ -220,13 +229,20 @@ class ChargeFragment : BaseSettingsFragment() {
 
     private fun switchPlug(host: String, on: Boolean) {
         val ctx = requireContext().applicationContext
+        test.summary = "Switching the plug ${if (on) "on" else "off"}…"
         lifecycleScope.launch {
             val r = withContext(Dispatchers.IO) { runCatching { Charger.switchNow(host, on) } }
             if (!isAdded) return@launch
+            test.summary = "Switch it off or on to check it works"
             r.onFailure { toast("Couldn't switch the plug: ${it.message}"); return@launch }
-            delay(4000)  // give the tablet a moment to notice the power
+            // Give the tablet up to 15 seconds to notice the power change.
+            var b = Charger.battery(ctx)
+            for (i in 0 until 15) {
+                if (b == null || b.onPower == on) break
+                delay(1000)
+                b = Charger.battery(ctx)
+            }
             if (!isAdded) return@launch
-            val b = Charger.battery(ctx)
             toast(when {
                 b == null -> "Done."
                 b.onPower == on -> "It works: the tablet is ${if (on) "now charging" else "no longer charging"}."
