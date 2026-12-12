@@ -106,6 +106,35 @@ class Prefs(context: Context) {
         get() = sp.getInt("offMinutes", 22 * 60 + 30)
         set(v) { sp.edit().putInt("offMinutes", v).apply() }
 
+    // Charging with a Shelly plug
+    var chargeEnabled: Boolean
+        get() = sp.getBoolean("chargeEnabled", false)
+        set(v) { sp.edit().putBoolean("chargeEnabled", v).apply() }
+    var plugHost: String
+        get() = sp.getString("plugHost", "") ?: ""
+        set(v) { sp.edit().putString("plugHost", v.trim()).commit() }
+    var plugName: String
+        get() = sp.getString("plugName", "") ?: ""
+        set(v) { sp.edit().putString("plugName", v).apply() }
+    var plugConfiguredHost: String
+        get() = sp.getString("plugConfiguredHost", "") ?: ""
+        set(v) { sp.edit().putString("plugConfiguredHost", v).apply() }
+    var chargeLow: Int
+        get() = sp.getInt("chargeLow", 30)
+        set(v) { sp.edit().putInt("chargeLow", v).apply() }
+    var chargeHigh: Int
+        get() = sp.getInt("chargeHigh", 80)
+        set(v) { sp.edit().putInt("chargeHigh", v).apply() }
+    var chargeNote: String
+        get() = sp.getString("chargeNote", "") ?: ""
+        set(v) { sp.edit().putString("chargeNote", v).apply() }
+    var chargeNoteAt: Long
+        get() = sp.getLong("chargeNoteAt", 0L)
+        set(v) { sp.edit().putLong("chargeNoteAt", v).apply() }
+    var chargeProblem: Boolean
+        get() = sp.getBoolean("chargeProblem", false)
+        set(v) { sp.edit().putBoolean("chargeProblem", v).apply() }
+
     /** Recently shown photos, oldest first, so the random pick avoids repeats. */
     @Synchronized
     fun recentIds(): List<String> =

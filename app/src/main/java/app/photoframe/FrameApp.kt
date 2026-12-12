@@ -18,6 +18,7 @@ class FrameApp : Application() {
         library = Library(this, prefs, graph).also { it.load() }
         queue = PhotoQueue(this, prefs, library, graph)
         Scheduler.scheduleNextWake(this)
+        Charger.schedule(this, 60_000L)  // first battery check a minute after starting
         if (prefs.lastSeenBuild != BuildConfig.VERSION_CODE) {
             if (prefs.lastSeenBuild > 0) Updater.note(prefs, "Now running build ${BuildConfig.VERSION_CODE}.")
             prefs.lastSeenBuild = BuildConfig.VERSION_CODE

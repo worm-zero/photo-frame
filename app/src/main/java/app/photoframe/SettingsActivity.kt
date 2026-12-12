@@ -183,6 +183,7 @@ class MainSettingsFragment : BaseSettingsFragment() {
     private lateinit var installs: Preference
     private lateinit var version: Preference
     private lateinit var home: Preference
+    private lateinit var charging: Preference
 
     override fun build() {
         category("OneDrive").apply {
@@ -243,6 +244,7 @@ class MainSettingsFragment : BaseSettingsFragment() {
 
         category("Tablet").apply {
             home = item("Home screen") { open(Intent(Settings.ACTION_HOME_SETTINGS)) }
+            charging = item("Charging with a Shelly plug") { openPage(ChargeFragment()) }
             item("Battery", "Open the tablet's battery settings") { open(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
             item("Android settings", "Open the tablet's own settings") { open(Intent(Settings.ACTION_SETTINGS)) }
         }
@@ -269,6 +271,8 @@ class MainSettingsFragment : BaseSettingsFragment() {
         installs.summary = if (ctx.packageManager.canRequestPackageInstalls()) "On" else "Off. Tap to allow"
         checkUpdate.summary = p.updateNote.ifEmpty { "Not checked yet" }
         version.summary = "Build ${BuildConfig.VERSION_CODE}. ${Updater.details(ctx)}"
+
+        charging.summary = chargeSummary(app)
 
         val isHome = ctx.packageManager.resolveActivity(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
