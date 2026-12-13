@@ -42,19 +42,19 @@ The **Tidy up** tab at the top of the page holds the other tools, in the order y
 Each one checks first and shows what it would do; nothing changes until you press the button
 under the results and confirm. A progress bar shows how far a job has got.
 
-1. **Find duplicates.** Folders and files saved more than once. Year folders are kept; temporary
-   folders and dumping folders like Camera Roll are cleared first. Tick what to remove and move it
-   to the OneDrive recycle bin.
-2. **Empty a folder into your filed folders.** Moves photos that exist only in one folder (an old
-   mirror, a temp folder) into your filed folders, so that folder can then be deleted.
-3. **Sort phone photos into year folders.** E.g. Camera Roll → *Andy's Photos/2016/Phone*. Choose
-   whose year folders to use (Andy's or Helen's).
-4. **Organise someone's photos by year.** For a library of event and phone folders (Helen's): named
+1. **Organise someone's photos by year.** For a library of event and phone folders (Helen's): named
    folders move whole into their year (*2007/Thailand August 2007*), date-named folders (*202205_a*)
    and loose photos go into *2022/Phone* and so on. Only once the upload has completely finished,
    and never upload into that library with rclone again afterwards: it would bring back the old
    folders and a second copy of every photo. Only the named folders you tick move; plan again
    at any time to retry failures or tick more.
+2. **Find duplicates.** Folders and files saved more than once. Year folders are kept; temporary
+   folders and dumping folders like Camera Roll are cleared first. Tick what to remove and move it
+   to the OneDrive recycle bin.
+3. **Empty a folder into your filed folders.** Moves photos that exist only in one folder (an old
+   mirror, a temp folder) into your filed folders, so that folder can then be deleted.
+4. **Sort phone photos into year folders.** E.g. Camera Roll → *Andy's Photos/2016/Phone*. Choose
+   whose year folders to use (Andy's or Helen's).
 5. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
 
 After moving or deleting, press **Update the photo list** so the gallery catches up.

@@ -158,7 +158,7 @@ def plan(root_id, pics_id, folders, items, sources, base=None, subfolder=SUBFOLD
             continue
         key = file_key(it)
         if key[0] != "name+size" and it.get("size"):
-            # Already filed somewhere else: leave it for step 1 to clear, rather than file a
+            # Already filed somewhere else: leave it for the duplicates step to clear, rather than file a
             # second copy. A repeat of a photo already being sorted: sort it once only.
             if any(p not in src_folders and not clean_area(p) for p in copies[key]):
                 skipped["filed"] += 1

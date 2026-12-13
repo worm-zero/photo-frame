@@ -93,9 +93,33 @@
     Nothing in OneDrive changes until you press the button under the results and confirm. Moves never change a
     photo, and anything deleted goes to the OneDrive recycle bin.</p>
 
+  <!-- 1. Organise a library by year -->
+  <section class="card" id="org">
+    <h2><span class="num">1</span>Organise someone's photos by year</h2>
+    <p class="what">For a library of event and phone folders (like Helen's). Named folders you tick move whole into their year, e.g.
+      <i>2007/Thailand August 2007</i>; the plan ticks the ones with a year in their name, and you decide the rest. Folders named only
+      with a date (<i>202205_a</i>) and loose photos go photo by photo into <i>2022/Phone</i> and so on, using the
+      date each was taken.</p>
+    <p class="what"><b>Only once the upload has completely finished.</b> Afterwards, never upload into this
+      folder with rclone again: it would bring back the old folders and a second copy of every photo.</p>
+    <div class="field">
+      <label for="orgLib">Whose photos</label>
+      <input type="text" id="orgLib" value="Pictures/Helen's Photos">
+      <div class="hint">A person's folder that isn't organised by year yet. Your own library is refused.</div>
+    </div>
+    <div class="field">
+      <label for="orgPhone">Phone photos go in</label>
+      <input type="text" id="orgPhone" value="Phone" style="min-width:160px">
+      <div class="hint">A folder inside each year. Leave empty to put them straight into the year folder.</div>
+    </div>
+    <div class="field"><label style="font-weight:400"><input type="checkbox" id="orgDone"> The upload into this folder has completely finished</label></div>
+    <div class="actions"><button class="primary" data-run="org">Plan the organising</button></div>
+    <div class="result" id="orgResult"></div>
+  </section>
+
   <!-- 1. Duplicates -->
   <section class="card" id="dup">
-    <h2><span class="num">1</span>Find duplicates</h2>
+    <h2><span class="num">2</span>Find duplicates</h2>
     <p class="what">Finds photos saved more than once. Year folders are kept; temporary folders and the
       phone's dumping folders are cleared first. A folder is only offered for deletion when every photo in it is
       kept somewhere at least as well organised.</p>
@@ -116,14 +140,14 @@
 
   <!-- 2. Rehome -->
   <section class="card" id="reh">
-    <h2><span class="num">2</span>Empty a folder into your filed folders</h2>
+    <h2><span class="num">3</span>Empty a folder into your filed folders</h2>
     <p class="what">For a folder you want to get rid of (an old mirror, a temp folder): moves the photos that
       exist <b>only</b> there into your filed folders, next to related photos or into a year folder from the date
-      taken. Afterwards step 1 will show the whole folder as safe to delete.</p>
+      taken. Afterwards step 2 will show the whole folder as safe to delete.</p>
     <div class="field">
       <label for="rehFolder">Folder to empty</label>
       <input type="text" id="rehFolder" list="folderList" placeholder="e.g. Pictures/Zenfolio_Mirror">
-      <div class="hint">Copies in the "Clear out file by file" folders from step 1 don't count as filed.</div>
+      <div class="hint">Copies in the "Clear out file by file" folders from step 2 don't count as filed.</div>
     </div>
     <div class="field">
       <label for="rehBase">File into the year folders of</label>
@@ -136,7 +160,7 @@
 
   <!-- 3. Sort by year -->
   <section class="card" id="srt">
-    <h2><span class="num">3</span>Sort phone photos into year folders</h2>
+    <h2><span class="num">4</span>Sort phone photos into year folders</h2>
     <p class="what">Moves everything in the folders below into year folders (e.g. <i>2016/Phone</i>), using the
       date each photo was taken, or the date in its file name. Run it again now and then for new phone uploads.</p>
     <div class="field">
@@ -155,30 +179,6 @@
     </div>
     <div class="actions"><button class="primary" data-run="srt">Plan the sort</button></div>
     <div class="result" id="srtResult"></div>
-  </section>
-
-  <!-- 4. Organise a library by year -->
-  <section class="card" id="org">
-    <h2><span class="num">4</span>Organise someone's photos by year</h2>
-    <p class="what">For a library of event and phone folders (like Helen's). Named folders you tick move whole into their year, e.g.
-      <i>2007/Thailand August 2007</i>; the plan ticks the ones with a year in their name, and you decide the rest. Folders named only
-      with a date (<i>202205_a</i>) and loose photos go photo by photo into <i>2022/Phone</i> and so on, using the
-      date each was taken.</p>
-    <p class="what"><b>Only once the upload has completely finished.</b> Afterwards, never upload into this
-      folder with rclone again: it would bring back the old folders and a second copy of every photo.</p>
-    <div class="field">
-      <label for="orgLib">Whose photos</label>
-      <input type="text" id="orgLib" value="Pictures/Helen's Photos">
-      <div class="hint">A person's folder that isn't organised by year yet. Your own library is refused.</div>
-    </div>
-    <div class="field">
-      <label for="orgPhone">Phone photos go in</label>
-      <input type="text" id="orgPhone" value="Phone" style="min-width:160px">
-      <div class="hint">A folder inside each year. Leave empty to put them straight into the year folder.</div>
-    </div>
-    <div class="field"><label style="font-weight:400"><input type="checkbox" id="orgDone"> The upload into this folder has completely finished</label></div>
-    <div class="actions"><button class="primary" data-run="org">Plan the organising</button></div>
-    <div class="result" id="orgResult"></div>
   </section>
 
   <!-- 5. Verify -->
@@ -352,7 +352,7 @@ function showResult(res) {
   }
   if (res.tool === "rehome" && res.stage === "checked") {
     let h = `<p class="big"><b>${n(s.moves)}</b> of ${n(s.total)} files in ${esc(s.sources.join(", "))} aren't filed anywhere else.</p>`;
-    if (!s.moves) { box("rehResult", h + `<p class="good">Nothing to move: step 1 should now show this folder as safe to delete.</p>`); return; }
+    if (!s.moves) { box("rehResult", h + `<p class="good">Nothing to move: step 2 should now show this folder as safe to delete.</p>`); return; }
     h += `<p>They'd move into ${n(s.destinations)} folder${s.destinations === 1 ? "" : "s"} (${size(s.bytes)}). Check where in the report before going ahead.</p>` +
       `<div class="actions">${reportLink("rehome")}<button class="primary" id="rehGo">Move ${n(s.moves)} photos…</button></div>`;
     box("rehResult", h);
@@ -367,7 +367,7 @@ function showResult(res) {
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either moved completely or not at all: plan again and carry on.</p>` : "") +
       (s.skipped ? `<p class="muted">${n(s.skipped)} left alone because something changed in OneDrive since the plan.</p>` : "") +
       `<p class="muted">A log of every move is in ${esc(s.log)}.</p>` +
-      (res.tool === "rehome" ? `<p>Next: run step 1 again; the emptied folder should show as safe to delete.</p>` : "") + updateHint);
+      (res.tool === "rehome" ? `<p>Next: run step 2 again; the emptied folder should show as safe to delete.</p>` : "") + updateHint);
   }
   if (res.tool === "sort" && res.stage === "checked") {
     let h = `<p class="big"><b>${n(s.moves)}</b> files (${size(s.bytes)}) from ${esc(s.sources.join(" and "))} would move into year folders under ${esc(s.base)}.</p>`;
@@ -375,7 +375,7 @@ function showResult(res) {
     h += `<p>${Object.entries(s.years).map(([y, c]) => `<span class="pill">${esc(y)}: ${n(c)}</span>`).join("")}</p>` +
       `<p class="muted">Year found from: ${Object.entries(s.how).map(([k, c]) => `${esc(k)} ${n(c)}`).join(" · ")}.` +
       (s.years.Undated ? ` ${n(s.years.Undated)} had no date at all and would go to an "Undated" folder.` : "") + `</p>` +
-      (s.skipped && (s.skipped.filed || s.skipped.repeat) ? `<p class="muted">Left where they are: ${n(s.skipped.filed)} already filed elsewhere and ${n(s.skipped.repeat)} repeats of photos being sorted. Step 1 will clear them.</p>` : "") +
+      (s.skipped && (s.skipped.filed || s.skipped.repeat) ? `<p class="muted">Left where they are: ${n(s.skipped.filed)} already filed elsewhere and ${n(s.skipped.repeat)} repeats of photos being sorted. Step 2 will clear them.</p>` : "") +
       `<div class="actions">${reportLink("sort")}<button class="primary" id="srtGo">Move ${n(s.moves)} files…</button></div>`;
     box("srtResult", h);
     $("srtGo").onclick = async () => {
@@ -511,7 +511,7 @@ function showResult(res) {
 }
 function partialHtml(s) {
   if (!s.partial || !s.partial.length) return "";
-  return `<p class="muted">Mostly duplicated (move the remaining photos first, e.g. with step 2): ` +
+  return `<p class="muted">Mostly duplicated (move the remaining photos first, e.g. with step 3): ` +
     s.partial.map((p) => `${esc(p.path)} (${n(p.unique)} not filed elsewhere)`).join("; ") + `</p>`;
 }
 
