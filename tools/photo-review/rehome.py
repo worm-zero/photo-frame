@@ -42,6 +42,8 @@ PLAN_CSV = os.path.join(DATA, "rehome-plan.csv")
 
 
 def plan(root_id, pics_id, folders, items, source_term, clean_terms=(), base=None):
+    import filedates
+    file_dates = filedates.load(DATA)  # dates read from files OneDrive hasn't dated
     source_term = source_term.lower().strip("/")
     clean_terms = [c.lower().strip("/") for c in clean_terms if c.strip()]
     chain_cache, path_cache = {}, {}
@@ -119,6 +121,9 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=(), base=Non
                 or is_junk(it.get("name", "")) or not it.get("size"):
             continue
         taken = ((it.get("photo") or {}).get("takenDateTime") or "")[:4]
+        if not (taken.isdigit() and taken >= "1980"):
+            taken = filedates.lookup(file_dates, it)[:4]  # a date read from the file itself
+            taken = taken if taken >= "1981" else ""
         key = file_key(it)
         if key[0] == "name+size":
             key = ("no fingerprint", it["id"])  # never treated as a copy of anything

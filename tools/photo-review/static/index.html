@@ -177,6 +177,13 @@ async function refreshStatus() {
     t.appendChild(f); b.appendChild(t);
   }
   else if (status.error) { b.className = "banner error"; b.style.display = "block"; b.textContent = status.error; }
+  else if (status.result && status.result.dated_from_files !== undefined) {
+    const r = status.result;
+    b.className = "banner"; b.style.display = "block";
+    b.textContent = `Photo list updated: ${n(r.photos)} photos.` +
+      (r.dated_from_files ? ` ${n(r.dated_from_files)} undated by OneDrive got their date taken from the file itself.` : "") +
+      (r.dates_unread ? ` ${n(r.dates_unread)} couldn't be read this time (they'll be tried again next time).` : "");
+  }
   else if (status.result && status.result.sent !== undefined) {
     b.className = "banner"; b.style.display = "block";
     b.textContent = `Sent to the frame: ${n(status.result.sent)} photos hidden. The frame picks this up at its next check (or when you reopen the app on it).`;

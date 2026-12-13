@@ -150,7 +150,7 @@ def run_job(name, fn):
 
 def do_scan(progress):
     photos = scanner.list_pictures(od, progress, DATA)
-    filedates.fill(od, photos, DATA, progress)  # dates OneDrive missed, read from the files
+    dates = filedates.fill(od, photos, DATA, progress)  # dates OneDrive missed, read from the files
     store.mark_all_unseen()
     progress(f"Saving the photo list ({len(photos):,} photos)…")
     store.upsert_many(photos)
@@ -168,7 +168,8 @@ def do_scan(progress):
     ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress,
            spot_not_interesting=bool(config.get("spot_not_interesting", False)))
     store.set_meta("last_scan", time.strftime("%d %b %Y %H:%M"))
-    return {"photos": len(photos), "removed": gone}
+    return {"photos": len(photos), "removed": gone, "dated_from_files": dates["dated"],
+            "dates_unread": dates["unread"]}
 
 
 def do_apply(progress, year=None):

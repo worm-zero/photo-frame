@@ -75,6 +75,7 @@ def list_pictures(od: OneDrive, progress, data_dir=None, full=False) -> list:
                 "taken": taken,
                 "year": taken[:4] if taken else "Undated",
                 "size": it.get("size"),
+                "ctag": it.get("cTag"),  # the content's version (for remembering dates read from files)
                 "tag": photo.get("orientation"),
             }
         )

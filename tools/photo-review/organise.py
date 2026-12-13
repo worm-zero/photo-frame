@@ -86,7 +86,8 @@ def taken_year(item: dict, file_dates: dict | None = None):
     taken = ((item.get("photo") or {}).get("takenDateTime") or "")[:4]
     if _photo_year_ok(taken):
         return taken
-    from_file = (file_dates or {}).get(f"{item.get('id')}|{item.get('size')}") or ""
+    import filedates
+    from_file = filedates.lookup(file_dates or {}, item)
     if _photo_year_ok(from_file[:4]):
         return from_file[:4]
     m = NAME_DATE.search(item.get("name", ""))
