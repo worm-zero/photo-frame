@@ -90,6 +90,23 @@ def keep_awake(on: bool):
         pass
 
 
+def tool_version() -> str:
+    """The tool's version: the time of its newest file. GitHub's download stamps every file with
+    the time it was published, so this shows at a glance whether an update took."""
+    newest = 0.0
+    for folder in (HERE, os.path.join(HERE, "static")):
+        try:
+            for name in os.listdir(folder):
+                if name.endswith((".py", ".html", ".bat")):
+                    newest = max(newest, os.path.getmtime(os.path.join(folder, name)))
+        except OSError:
+            pass
+    return time.strftime("%d %b %Y %H:%M", time.localtime(newest)) if newest else "unknown"
+
+
+VERSION = tool_version()
+
+
 def full_speed():
     """Asks Windows not to slow this program down when its window isn't in front (Windows 10
     and 11 'power throttling', which otherwise makes long jobs crawl in the background).
@@ -265,6 +282,7 @@ def api_status():
         last_scan=store.get_meta("last_scan"),
         last_apply=store.get_meta("last_apply"),
         doc_model=store.get_meta("doc_model", "not run yet"),
+        version=VERSION,
     )
 
 
@@ -726,6 +744,6 @@ if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
     full_speed()
     url = f"http://localhost:{config['port']}/"
-    print(f"\nPhoto review is running at {url}\nKeep this window open while you use it; close it to stop.\n")
+    print(f"\nPhoto review tool, version of {VERSION}\nRunning at {url}\nKeep this window open while you use it; close it to stop.\n")
     threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     app.run(host="127.0.0.1", port=config["port"], debug=False, threaded=True)

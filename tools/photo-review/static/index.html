@@ -158,7 +158,8 @@ async function refreshStatus() {
   if (!status.signed_in) s = "Not signed in. Sign in to start.";
   else if (!status.photos) s = "Signed in. Press <b>Scan OneDrive</b> to fetch previews and suggestions.";
   else s = `<b>${n(status.photos)}</b> photos · <b>${n(status.to_rotate)}</b> to turn · <b>${n(status.to_hide)}</b> to hide` +
-           (status.last_apply ? ` · last applied ${status.last_apply}` : "");
+           (status.last_apply ? ` · last applied ${status.last_apply}` : "") +
+           (status.version ? ` <span style="opacity:.6">· version of ${String(status.version).replace(/[<>&]/g, "")}</span>` : "");
   $("status").innerHTML = s;
 
   const b = $("banner");

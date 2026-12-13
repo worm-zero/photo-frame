@@ -82,6 +82,7 @@
     <span class="who" id="who">…</span>
     <button id="rescanBtn" title="Fetch the latest list of photos for the gallery">Update the photo list</button>
   </div>
+  <div class="note" id="scanNote" style="display:none;padding:8px 16px;background:#eef5ee;border-top:1px solid #d7e6d7"></div>
   <div class="progress" id="progress">
     <div class="msg"><span><b id="progName"></b> <span id="progMsg"></span></span><span id="progPct"></span></div>
     <div class="track" id="track"><div class="fill" id="fill"></div></div>
@@ -313,6 +314,18 @@ const reportLink = (name) => `<a class="btn" href="/report/${name}?t=${Date.now(
 const updateHint = `<p class="muted">Then press <b>Update the photo list</b> (top right) so the gallery catches up.</p>`;
 
 function showResult(res) {
+  if (res.dated_from_files !== undefined) {  // "Update the photo list" finished
+    const fd = res.frame_dates || {}, got = (fd.file || 0) + (fd["file name"] || 0) + (fd["folder name"] || 0);
+    const note = $("scanNote");
+    note.textContent = `Photo list updated: ${n(res.photos)} photos.` +
+      (res.dated_from_files ? ` ${n(res.dated_from_files)} undated by OneDrive got their date taken from the file itself.` : "") +
+      (res.dates_unread ? ` ${n(res.dates_unread)} couldn't be read this time (they'll be tried again next time).` : "") +
+      (res.undated_by_onedrive ? ` Of ${n(res.undated_by_onedrive)} photos OneDrive hasn't dated, ${n(got)} can now show a date on the frame ` +
+        `(${n(fd.file || 0)} from the file, ${n(fd["file name"] || 0)} from the file name, ${n(fd["folder name"] || 0)} from the folder name).` +
+        (status.frame_unsent ? " To send them, press Send choices to the frame on the Turn & hide page." : "") : "");
+    note.style.display = "block";
+    return;
+  }
   const s = res.summary || {};
   if (res.tool === "duplicates" && res.stage === "checked") {
     const totalBytes = s.safe.reduce((a, f) => a + f.bytes, 0) + s.clean_bytes;
