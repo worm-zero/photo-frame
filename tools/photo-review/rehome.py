@@ -121,14 +121,13 @@ def plan(root_id, pics_id, folders, items, source_term, clean_terms=(), base=Non
                 or is_junk(it.get("name", "")) or not it.get("size"):
             continue
         taken = ((it.get("photo") or {}).get("takenDateTime") or "")[:4]
-        if not (taken.isdigit() and taken >= "1980"):
+        if not (taken.isdigit() and taken >= "1981"):
             taken = filedates.lookup(file_dates, it)[:4]  # a date read from the file itself
-            taken = taken if taken >= "1981" else ""
         key = file_key(it)
         if key[0] == "name+size":
             key = ("no fingerprint", it["id"])  # never treated as a copy of anything
         files.append({"id": it["id"], "name": it.get("name", ""), "folder": parent, "size": it["size"],
-                      "key": key, "year": taken if taken.isdigit() and taken >= "1980" else ""})
+                      "key": key, "year": taken if taken.isdigit() else ""})
     where = defaultdict(list)
     for i, f in enumerate(files):
         where[f["key"]].append(i)

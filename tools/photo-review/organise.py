@@ -88,7 +88,7 @@ def taken_year(item: dict, file_dates: dict | None = None):
         return taken
     import filedates
     from_file = filedates.lookup(file_dates or {}, item)
-    if _photo_year_ok(from_file[:4]):
+    if from_file:  # already checked when it was read (1900 on, no unset-clock dates)
         return from_file[:4]
     m = NAME_DATE.search(item.get("name", ""))
     return m.group(1) if m and _photo_year_ok(m.group(1)) else None

@@ -41,11 +41,11 @@ NAME_DATE = re.compile(r"(?<!\d)(19[89]\d|20[0-4]\d)[-_]?(0[1-9]|1[0-2])[-_]?(0[
 def year_of(item: dict, file_dates: dict | None = None):
     """(year, how it was found) for a file, or (None, ...) if there's no date at all."""
     taken = ((item.get("photo") or {}).get("takenDateTime") or "")[:4]
-    if taken.isdigit() and taken >= "1980":
+    if taken.isdigit() and taken >= "1981":
         return taken, "date taken"
     import filedates
     from_file = filedates.lookup(file_dates or {}, item)[:4]
-    if from_file >= "1981":
+    if from_file:
         return from_file, "date taken (read from the file)"
     m = NAME_DATE.search(item.get("name", ""))
     if m:
