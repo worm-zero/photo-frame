@@ -22,6 +22,7 @@ import duplicates
 import fixer
 import rehome
 import scanner
+import filedates
 import organise
 import sort_by_year
 import verify
@@ -149,6 +150,7 @@ def run_job(name, fn):
 
 def do_scan(progress):
     photos = scanner.list_pictures(od, progress, DATA)
+    filedates.fill(od, photos, DATA, progress)  # dates OneDrive missed, read from the files
     store.mark_all_unseen()
     progress(f"Saving the photo list ({len(photos):,} photos)…")
     store.upsert_many(photos)
@@ -158,6 +160,7 @@ def do_scan(progress):
     total = store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"]
     if missing > max(20, total // 50):
         photos = scanner.list_pictures(od, progress, DATA, full=True)
+        filedates.fill(od, photos, DATA, progress)
         store.mark_all_unseen()
         store.upsert_many(photos)
     gone = store.drop_unseen()

@@ -80,11 +80,15 @@ def year_from_name(name: str):
     return None, False
 
 
-def taken_year(item: dict):
-    """The year a photo was taken, from its details or a date in its file name; None if neither."""
+def taken_year(item: dict, file_dates: dict | None = None):
+    """The year a photo was taken: from OneDrive's details, the date read from the file itself
+    (for photos OneDrive missed; see filedates.py), or a date in its file name. None if none."""
     taken = ((item.get("photo") or {}).get("takenDateTime") or "")[:4]
     if _photo_year_ok(taken):
         return taken
+    from_file = (file_dates or {}).get(f"{item.get('id')}|{item.get('size')}") or ""
+    if _photo_year_ok(from_file[:4]):
+        return from_file[:4]
     m = NAME_DATE.search(item.get("name", ""))
     return m.group(1) if m and _photo_year_ok(m.group(1)) else None
 
@@ -160,6 +164,8 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
             or folders[lib_id][0].lower() in CLEAN):
         raise Refusal("Choose a person's photos folder directly inside Pictures, named like \"Helen's Photos\".")
     data_dir = data_dir or DATA
+    import filedates
+    file_dates = filedates.load(data_dir)
     if owner(folders[lib_id][0]) in _protected(data_dir):
         raise Refusal(f"{lib} is already organised by year, so this step isn't for it.")
     flat = lambda p: p.replace("’", "'").lower()  # noqa: E731
@@ -222,7 +228,7 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
     emptied = []  # date-code folders that the plan empties completely
 
     def phone_dest(it, fallback_year=None):
-        year, how = taken_year(it), "date taken or file name"
+        year, how = taken_year(it, file_dates), "date taken or file name"
         if not year and fallback_year:
             year, how = fallback_year, "the folder's date code"
         if not year:
@@ -258,7 +264,7 @@ def plan(root_id, pics_id, folders, items, library=DEFAULT_LIBRARY, phone=PHONE,
                  "size": sum(it.get("size") or 0 for it in files)}
         named_folders.append(entry)
         named, strong = year_from_name(name)
-        years = Counter(y for y in (taken_year(it) for it in files) if y)
+        years = Counter(y for y in (taken_year(it, file_dates) for it in files) if y)
         dated = sum(years.values())
         top_year, top_n = years.most_common(1)[0] if years else (None, 0)
         # The photos agree on one year: most of all the files (not just the dated ones), and
