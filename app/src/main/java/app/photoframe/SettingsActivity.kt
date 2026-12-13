@@ -247,7 +247,27 @@ class MainSettingsFragment : BaseSettingsFragment() {
             charging = item("Charging with a Shelly plug") { openPage(ChargeFragment()) }
             item("Battery", "Open the tablet's battery settings") { open(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }
             item("Android settings", "Open the tablet's own settings") { open(Intent(Settings.ACTION_SETTINGS)) }
+            item("Restart Photo Frame", "Closes and reopens the app, e.g. if something seems stuck") { restartApp() }
         }
+    }
+
+    /** Restarts the app: as it's the home screen, it can't be swiped away like other apps. */
+    private fun restartApp() {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Restart Photo Frame?")
+            .setMessage("The app closes and opens again in a few seconds.")
+            .setPositiveButton("Restart") { _, _ ->
+                val ctx = requireContext().applicationContext
+                val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+                if (launch?.component == null) {
+                    toast("Couldn't restart the app.")
+                    return@setPositiveButton
+                }
+                ctx.startActivity(Intent.makeRestartActivityTask(launch.component))
+                Runtime.getRuntime().exit(0)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     override fun refresh() {
@@ -543,7 +563,8 @@ class PhotoListFragment : BaseSettingsFragment() {
         if (!busy) {
             val last = p.lastSync
             status.summary = photoListSummary(app) +
-                if (last > 0) ". Last updated ${dateTime(last)}" else ""
+                (if (last > 0) ". Last updated ${dateTime(last)}" else "") +
+                (if (p.extraDatesNote.isNotEmpty()) ".\n${p.extraDatesNote}" else "")
         }
         checkNow.isEnabled = app.auth.isSignedIn && !busy
         val r = app.library.rotatedCount

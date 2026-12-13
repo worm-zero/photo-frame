@@ -153,6 +153,12 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
             if (e.code == 404) "" else throw e
         }
         val dates = parseExtraDates(text)
+        val lines = text.lineSequence().count { it.isNotBlank() }
+        prefs.extraDatesNote = when {
+            text.isEmpty() -> "No dates from the review tool yet"
+            else -> "${"%,d".format(dates.size)} dates from the review tool" +
+                (if (dates.size < lines) " (${lines - dates.size} lines not understood)" else "")
+        } + ", checked at " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date())
         synchronized(this) {
             if (dates != extraDates) {
                 extraDates.clear()
@@ -316,8 +322,10 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 }
                 try {
                     syncExtraDates()
-                } catch (_: Exception) {
-                    // Not essential; picked up next time.
+                } catch (e: Exception) {
+                    // Not essential; picked up next time. Noted, so Settings can show what went wrong.
+                    prefs.extraDatesNote = "Couldn't read the review tool's dates (${e.message ?: e.javaClass.simpleName}) at " +
+                        java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date())
                 }
                 val cameraCount = working.values.count { it.camera }
                 prefs.syncReport = report.text(working.size, cameraCount)

@@ -63,6 +63,10 @@ class Prefs(context: Context) {
     var syncReport: String
         get() = sp.getString("syncReport", "") ?: ""
         set(v) { sp.edit().putString("syncReport", v).apply() }
+    /** What happened the last time the review tool's dates were fetched (shown in Settings). */
+    var extraDatesNote: String
+        get() = sp.getString("extraDatesNote", "") ?: ""
+        set(v) { sp.edit().putString("extraDatesNote", v).apply() }
     var cameraOnly: Boolean
         get() = sp.getBoolean("cameraOnly", false)
         set(v) { sp.edit().putBoolean("cameraOnly", v).apply() }
