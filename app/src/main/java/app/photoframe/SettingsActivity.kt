@@ -529,6 +529,7 @@ class PhotoListFragment : BaseSettingsFragment() {
     override fun build() {
         category("Your photos").apply {
             status = item("Photos")
+            item("Photos by month", "How many photos each month has to choose from") { showByMonth() }
             checkNow = item("Check for new photos now", "Picks up photos added or deleted in OneDrive") {
                 sync(fromScratch = false)
             }
@@ -584,6 +585,24 @@ class PhotoListFragment : BaseSettingsFragment() {
         val h = app.library.hiddenCount
         unhide.summary = if (h > 0) "${count(h)} photo(s) hidden on the frame" else "No photos hidden on the frame"
         unhide.isEnabled = h > 0
+    }
+
+    private fun showByMonth() {
+        val c = app.library.countByMonth()
+        val names = java.text.DateFormatSymbols(java.util.Locale.UK).months
+        val shown = c.sum()
+        val text = buildString {
+            for (m in 1..12) append("${names[m - 1]}: ${"%,d".format(c[m])}\n")
+            append("\nNo month known: ${"%,d".format(c[0])}")
+            append("\nTotal: ${"%,d".format(shown)}")
+            if (p.cameraOnly) append("\n\nCounting camera photos only, as set below.")
+            append("\nHidden photos aren't counted.")
+        }
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("Photos by month")
+            .setMessage(text)
+            .setPositiveButton("OK", null)
+            .show()
     }
 
     private fun sync(fromScratch: Boolean) {

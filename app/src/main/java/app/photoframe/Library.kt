@@ -63,6 +63,19 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     private fun monthOf(taken: String): Int =
         if (taken.length >= 7) taken.substring(5, 7).toIntOrNull()?.takeIf { it in 1..12 } ?: 0 else 0
 
+    /**
+     * Photos the frame can show (hidden ones left out, and following "Camera photos only"),
+     * counted by the month they were taken: [0] is those with no month, [1]..[12] January..December.
+     */
+    @Synchronized
+    fun countByMonth(): IntArray {
+        val byMonth = if (prefs.cameraOnly) cameraByMonth else allByMonth
+        val base = if (prefs.cameraOnly) cameraIds else allIds
+        val out = IntArray(13) { if (it == 0) 0 else byMonth[it].size }
+        out[0] = base.size - out.sum()
+        return out
+    }
+
     /** Every image found, whatever the settings. */
     val total: Int
         @Synchronized get() = allIds.size
