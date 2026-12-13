@@ -9,7 +9,7 @@ class Graph(private val auth: Auth) {
 
     /** A small text file's contents. Throws [HttpException] (e.g. 404) if it isn't there. */
     fun getText(url: String): String {
-        val tmp = File.createTempFile("pf", ".txt")
+        val tmp = File.createTempFile("frame", ".txt") // Java needs a prefix of 3+ characters
         try {
             download(url, tmp)
             return tmp.readText()
