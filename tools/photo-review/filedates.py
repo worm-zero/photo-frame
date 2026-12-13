@@ -35,7 +35,7 @@ import requests
 from duplicates import parallel
 from onedrive import NotSignedIn, OneDrive, q
 
-CACHE = "file-dates.json"
+CACHE = "file-dates-v2.json"  # v2: dates keep their precision ("2007", "2007-08", "2007-08-14")
 FIRST = 256 * 1024       # bytes read from the start of each file
 BLOCK = 64 * 1024        # size of any further reads
 MAX_EXTRA_READS = 6      # per file, for details further into it (TIFF scans, long JPEG headers)
@@ -64,16 +64,17 @@ def lookup(cache: dict, item: dict) -> str:
 
 
 def _valid(y, m=None, d=None) -> str | None:
-    """YYYY-MM-DD, or None. A month or day of "00" (date known only roughly) counts as missing."""
+    """"YYYY-MM-DD", "YYYY-MM" or "YYYY" (as precise as the date given), or None. A month or day
+    of "00" (date known only roughly) counts as missing."""
     m = None if m in (None, "", "00", 0) else m
     d = None if (m is None or d in (None, "", "00", 0)) else d
     try:
         when = date(int(y), int(m or 1), int(d or 1))
     except (ValueError, TypeError):
         return None
-    if not (1900 <= when.year <= date.today().year) or when.isoformat() in RESET_DATES:
+    if not (1900 <= when.year <= date.today().year) or (d and when.isoformat() in RESET_DATES):
         return None
-    return when.isoformat()
+    return when.isoformat() if d else (f"{when.year:04d}-{when.month:02d}" if m else f"{when.year:04d}")
 
 
 def _parse(text) -> str | None:

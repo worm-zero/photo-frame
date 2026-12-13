@@ -251,6 +251,7 @@ class FrameActivity : Activity() {
                         "This photo is no longer in your OneDrive photo list."
                     } else {
                         describe(
+                            id,
                             app.graph.getJson(
                                 "https://graph.microsoft.com/v1.0/me/drive/items/${android.net.Uri.encode(id)}" +
                                     "?\$select=name,size,parentReference,photo",
@@ -265,7 +266,7 @@ class FrameActivity : Activity() {
         }
     }
 
-    private fun describe(item: org.json.JSONObject): String {
+    private fun describe(id: String, item: org.json.JSONObject): String {
         // e.g. "/drive/root:/Pictures/Andy's%20Photos/2009%20Cornwall"
         val rawPath = item.optJSONObject("parentReference")?.optString("path").orEmpty()
         val folder = android.net.Uri.decode(rawPath.substringAfter("root:", rawPath))
@@ -281,7 +282,7 @@ class FrameActivity : Activity() {
         if (taken.length >= 10 && taken != "null") {
             sb.append("Taken\n").append(formatDate(taken.substring(0, 10))).append("\n\n")
         } else {
-            val extra = app.library.takenDate(item.optString("id"))
+            val extra = app.library.takenDate(id)
             if (extra.isNotEmpty()) {
                 sb.append("Taken (worked out by the review tool)\n").append(formatDate(extra)).append("\n\n")
             }

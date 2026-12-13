@@ -31,8 +31,12 @@ MONTHS = {m: i for i, names in enumerate([
 MONTH_WORD = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 # "6th Dec 2014", "24 May 2013", "8 December 2014"
 DAY_MONTH_YEAR = re.compile(r"(?<![0-9])([0-3]?[0-9])(?:st|nd|rd|th)?\s+" + MONTH_WORD + r"\.?\s+((?:19|20)[0-9]{2})(?![0-9])", re.I)
-# "August 2007", "Feb 2015", "Sept17", "May 2007"
-MONTH_YEAR = re.compile(r"(?<![a-z])" + MONTH_WORD + r"\.?\s*'?((?:19|20)[0-9]{2}|[0-9]{2})(?![0-9])", re.I)
+# "August 2007", "Feb 2015", "May 2007" (four-digit year)
+MONTH_YEAR = re.compile(r"(?<![a-z])" + MONTH_WORD + r"\.?\s*((?:19|20)[0-9]{2})(?![0-9])", re.I)
+# "Sept17", "Aug'09" (two-digit year joined to the month); only used if there's no four-digit year
+MONTH_YY = re.compile(r"(?<![a-z])" + MONTH_WORD + r"(?:'|\.)?([0-9]{2})(?![0-9])", re.I)
+# "2005 Jan", "Party 2010 May" (year before the month)
+YEAR_MONTH = re.compile(r"(?<![0-9])((?:19|20)[0-9]{2})\s+" + MONTH_WORD + r"(?![a-z])", re.I)
 # "02102016" (day, month, year) or "20161002" (year, month, day)
 EIGHT = re.compile(r"(?<![0-9])([0-9]{8})(?![0-9])")
 # "110409" (day, month, two-digit year): only trusted when it agrees with a year folder above
@@ -61,7 +65,10 @@ def _ok(y: int, m: int, d: int | None = None) -> str | None:
 
 
 def _year2(s: str) -> int:
-    return int(s) if len(s) == 4 else 2000 + int(s)
+    if len(s) == 4:
+        return int(s)
+    yy = int(s)
+    return 2000 + yy if 2000 + yy <= date.today().year else 1900 + yy  # "Jun 98" is 1998
 
 
 def from_folder_name(name: str, year_hint: int | None = None) -> str | None:
@@ -83,7 +90,14 @@ def from_folder_name(name: str, year_hint: int | None = None) -> str | None:
                     return d
     m = MONTH_YEAR.search(name)
     if m:
-        return _ok(_year2(m.group(2)), _month(m.group(1)))
+        return _ok(int(m.group(2)), _month(m.group(1)))
+    m = YEAR_MONTH.search(name)
+    if m:
+        return _ok(int(m.group(1)), _month(m.group(2)))
+    if not YEAR.search(name):
+        m = MONTH_YY.search(name)
+        if m:
+            return _ok(_year2(m.group(2)), _month(m.group(1)))
     for pattern, month in OCCASIONS:
         if pattern.search(name):
             y = YEAR.search(name)
@@ -93,15 +107,22 @@ def from_folder_name(name: str, year_hint: int | None = None) -> str | None:
     return None
 
 
-def for_photo(folder_path: str, name: str) -> tuple[str | None, str]:
-    """(date, where it came from) from a photo's file name or its folders, nearest first."""
+RESET_DATES = {"1970-01-01", "1980-01-01"}
+
+
+def from_file_name(name: str) -> str | None:
     m = NAME_DATE.search(name)
     if m:
         d = _ok(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        if d:
-            return d, "file name"
+        if d and d not in RESET_DATES:
+            return d
+    return None
+
+
+def from_folders(folder_path: str) -> str | None:
+    """A date from the photo's folders, nearest first. Ignored if a folder nearer the photo
+    names a different year (e.g. "Christmas 2004/2005 return trip")."""
     parts = [p for p in folder_path.split("/") if p]
-    # A year from a year folder or a folder name higher up, for names like "Christmas cottage".
     for i in range(len(parts) - 1, 0, -1):
         hint = None
         for above in reversed(parts[:i + 1]):
@@ -111,8 +132,35 @@ def for_photo(folder_path: str, name: str) -> tuple[str | None, str]:
                 break
         d = from_folder_name(parts[i], hint)
         if d:
-            return d, "folder name"
+            nearer_years = {int(y) for p in parts[i + 1:] for y in YEAR.findall(p)}
+            if nearer_years and nearer_years != {int(d[:4])}:
+                return None
+            return d
+    return None
+
+
+def best_date(file_date: str | None, folder_path: str, name: str) -> tuple[str | None, str]:
+    """(date for the frame, where it came from). The photo's own date (from the file, or its
+    file name) wins when it has a month and agrees with the folder's year; the folder's date
+    is used when the photo's own date is missing, only a year, or from a different year (a scan
+    of a 1972 print made in 2012 carries the 2012 scan date)."""
+    own, source = None, ""
+    if file_date and len(file_date) >= 7:
+        own, source = file_date, "file"
+    else:
+        n = from_file_name(name)
+        if n:
+            own, source = n, "file name"
+    folder = from_folders(folder_path)
+    if folder and (own is None or own[:4] != folder[:4]):
+        return folder, "folder name"
+    if own:
+        return own, source
     return None, ""
+
+
+def for_photo(folder_path: str, name: str) -> tuple[str | None, str]:
+    return best_date(None, folder_path, name)
 
 
 def build(photos: list, onedrive_undated: set, data_dir: str) -> dict:
@@ -122,11 +170,7 @@ def build(photos: list, onedrive_undated: set, data_dir: str) -> dict:
     for p in photos:
         if p["id"] not in onedrive_undated:
             continue
-        if p.get("taken"):               # read from the file itself
-            lines.append(f"{p['id']}\t{p['taken'][:10]}")
-            counts["file"] += 1
-            continue
-        d, source = for_photo(p.get("folder") or "", p.get("name") or "")
+        d, source = best_date(p.get("taken"), p.get("folder") or "", p.get("name") or "")
         if d:
             lines.append(f"{p['id']}\t{d}")
             counts[source] += 1
@@ -154,8 +198,11 @@ def current(data_dir: str) -> str:
         return ""
 
 
-def send(od, store, data_dir: str, progress=None) -> int:
-    """Sends the dates to the frame (Photo Frame/dates.txt). Returns how many."""
+def send(od, store, data_dir: str, progress=None) -> int | None:
+    """Sends the dates to the frame (Photo Frame/dates.txt). Returns how many, or None if there's
+    nothing worked out yet (Update the photo list first): the frame's dates are left as they are."""
+    if not os.path.exists(os.path.join(data_dir, FILE)):
+        return None
     text = current(data_dir)
     if progress:
         progress("Sending dates to the frame…")

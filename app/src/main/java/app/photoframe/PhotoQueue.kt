@@ -85,6 +85,9 @@ class PhotoQueue(
         prefs.addRecent(p.id)
         return try {
             val dest = File(historyDir, p.file.name)
+            // Any older copy of the same photo (e.g. stored before its date was known) goes.
+            val prefix = p.file.name.substringBefore('~') + "~"
+            historyDir.listFiles()?.forEach { f -> if (f.name.startsWith(prefix) && f.name != dest.name) f.delete() }
             if (!p.file.renameTo(dest)) {
                 p.file.copyTo(dest, overwrite = true)
                 p.file.delete()
@@ -131,6 +134,18 @@ class PhotoQueue(
             for (dir in listOf(readyDir, historyDir)) {
                 dir.listFiles()?.forEach { f ->
                     if (f.name.endsWith(".jpg") && f.name.substringBefore('~') !in keep) f.delete()
+                }
+            }
+            // Offline copies are named with the photo's date; if the date has since changed (e.g.
+            // the review tool worked one out), rename them so the offline month filter sees it.
+            val byName = library.allIds().associateBy { safeName(it) }
+            historyDir.listFiles()?.forEach { f ->
+                if (!f.name.endsWith(".jpg")) return@forEach
+                val id = byName[f.name.substringBefore('~')] ?: return@forEach
+                val want = "${safeName(id)}~${library.takenDate(id)}.jpg"
+                if (f.name != want) {
+                    val target = File(historyDir, want)
+                    if (target.exists()) f.delete() else f.renameTo(target)
                 }
             }
         }

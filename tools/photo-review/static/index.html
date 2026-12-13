@@ -183,13 +183,14 @@ async function refreshStatus() {
     b.textContent = `Photo list updated: ${n(r.photos)} photos.` +
       (r.dated_from_files ? ` ${n(r.dated_from_files)} undated by OneDrive got their date taken from the file itself.` : "") +
       (r.dates_unread ? ` ${n(r.dates_unread)} couldn't be read this time (they'll be tried again next time).` : "") +
-      (r.frame_dates ? ` For the frame: of ${n(r.undated_by_onedrive)} photos OneDrive hasn't dated, ${n(r.frame_dates.file + r.frame_dates["file name"] + r.frame_dates["folder name"])} now have a date ` +
-        `(${n(r.frame_dates.file)} from the file, ${n(r.frame_dates["file name"])} from the file name, ${n(r.frame_dates["folder name"])} from the folder name). Press Send choices to the frame to send them.` : "");
+      (r.frame_dates && r.undated_by_onedrive ? ` Of ${n(r.undated_by_onedrive)} photos OneDrive hasn't dated, ${n(r.frame_dates.file + r.frame_dates["file name"] + r.frame_dates["folder name"])} can now show a date on the frame ` +
+        `(${n(r.frame_dates.file)} from the file, ${n(r.frame_dates["file name"])} from the file name, ${n(r.frame_dates["folder name"])} from the folder name).` +
+        (status.frame_unsent ? " Press Send choices to the frame to send them." : "") : "");
   }
   else if (status.result && status.result.sent !== undefined) {
     b.className = "banner"; b.style.display = "block";
     b.textContent = `Sent to the frame: ${n(status.result.sent)} photos hidden` +
-      (status.result.dates_sent !== undefined ? ` and dates for ${n(status.result.dates_sent)} photos OneDrive hasn't dated` : "") +
+      (status.result.dates_sent !== undefined && status.result.dates_sent !== null ? ` and dates for ${n(status.result.dates_sent)} photos OneDrive hasn't dated` : "") +
       `. The frame picks this up at its next check (or when you reopen the app on it).`;
   }
   else if (status.result && status.result.fixed !== undefined) {
