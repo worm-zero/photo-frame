@@ -22,6 +22,10 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     private val hidden = HashSet<String>()
     private val cloudHiddenFile = File(context.filesDir, "cloud_hidden.txt")
     private val cloudHidden = HashSet<String>()
+    /** Dates the review tool worked out for photos OneDrive hasn't dated ("yyyy-MM-dd", or
+     *  "yyyy-MM" when only the month is known, e.g. from a folder called "Thailand August 2007"). */
+    private val extraDatesFile = File(context.filesDir, "extra_dates.tsv")
+    private val extraDates = HashMap<String, String>()
     private val changed = HashSet<String>()
     private val rotationsFile = File(context.filesDir, "rotations.tsv")
     private val rotations = HashMap<String, Int>()
@@ -69,6 +73,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         if (hiddenFile.exists()) hiddenFile.forEachLine { if (it.isNotBlank()) hidden.add(it.trim()) }
         cloudHidden.clear()
         if (cloudHiddenFile.exists()) cloudHiddenFile.forEachLine { if (it.isNotBlank()) cloudHidden.add(it.trim()) }
+        extraDates.clear()
+        if (extraDatesFile.exists()) extraDates.putAll(parseExtraDates(extraDatesFile.readText()))
         rotations.clear()
         if (rotationsFile.exists()) {
             rotationsFile.forEachLine { line ->
@@ -87,8 +93,16 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         rebuild()
     }
 
+    /** When the photo was taken: OneDrive's date, or else the review tool's ("" if neither). */
     @Synchronized
-    fun takenDate(id: String): String = entries[id]?.taken ?: ""
+    fun takenDate(id: String): String = effectiveTaken(id)
+
+    private fun effectiveTaken(id: String): String =
+        entries[id]?.taken?.takeIf { it.isNotEmpty() } ?: extraDates[id].orEmpty()
+
+    /** How many photos have a date from the review tool. */
+    val extraDatesCount: Int
+        @Synchronized get() = extraDates.size
 
     /** A copy of every photo id in the list (hidden photos left out). */
     @Synchronized
@@ -126,6 +140,37 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 rebuild()
             }
         }
+    }
+
+    /**
+     * Reads the review tool's dates for photos OneDrive hasn't dated (OneDrive: Photo Frame/
+     * dates.txt, lines of "id<TAB>yyyy-MM-dd" or "id<TAB>yyyy-MM"), if there is one.
+     */
+    fun syncExtraDates() {
+        val text = try {
+            graph.getText("https://graph.microsoft.com/v1.0/me/drive/root:/Photo%20Frame/dates.txt:/content")
+        } catch (e: HttpException) {
+            if (e.code == 404) "" else throw e
+        }
+        val dates = parseExtraDates(text)
+        synchronized(this) {
+            if (dates != extraDates) {
+                extraDates.clear()
+                extraDates.putAll(dates)
+                extraDatesFile.writeText(text)
+                rebuild()
+            }
+        }
+    }
+
+    private fun parseExtraDates(text: String): Map<String, String> {
+        val out = HashMap<String, String>()
+        val ok = Regex("""(19|20)\d\d-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?""")
+        for (line in text.lineSequence()) {
+            val p = line.trim().split('\t')
+            if (p.size >= 2 && p[0].isNotEmpty() && ok.matches(p[1])) out[p[0]] = p[1]
+        }
+        return out
     }
 
     /** Stops a photo ever being shown again. Nothing is changed in OneDrive. */
@@ -269,6 +314,11 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 } catch (_: Exception) {
                     // Not essential; picked up next time.
                 }
+                try {
+                    syncExtraDates()
+                } catch (_: Exception) {
+                    // Not essential; picked up next time.
+                }
                 val cameraCount = working.values.count { it.camera }
                 prefs.syncReport = report.text(working.size, cameraCount)
                 return
@@ -406,7 +456,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         val byCamera = Array(13) { ArrayList<String>() }
         for (id in allIds) {
             val e = entries[id] ?: continue
-            val m = monthOf(e.taken)
+            val m = monthOf(effectiveTaken(id))
             if (m == 0) continue
             byAll[m].add(id)
             if (e.camera) byCamera[m].add(id)

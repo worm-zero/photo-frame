@@ -357,6 +357,7 @@ fun photoListSummary(app: FrameApp): String {
     val extras = listOfNotNull(
         if (lib.hiddenCount > 0) "%,d hidden".format(lib.hiddenCount) else null,
         if (lib.cloudHiddenCount > 0) "%,d hidden by the review tool".format(lib.cloudHiddenCount) else null,
+        if (lib.extraDatesCount > 0) "%,d dated by the review tool".format(lib.extraDatesCount) else null,
         if (lib.rotatedCount > 0) "%,d rotated".format(lib.rotatedCount) else null,
     ).joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
     if (!app.prefs.monthOnly) return "%,d photos$extras".format(lib.size)

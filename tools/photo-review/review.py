@@ -23,6 +23,7 @@ import fixer
 import rehome
 import scanner
 import filedates
+import framedates
 import organise
 import sort_by_year
 import verify
@@ -150,6 +151,7 @@ def run_job(name, fn):
 
 def do_scan(progress):
     photos = scanner.list_pictures(od, progress, DATA)
+    onedrive_undated = {p["id"] for p in photos if not p["taken"]}
     dates = filedates.fill(od, photos, DATA, progress)  # dates OneDrive missed, read from the files
     store.mark_all_unseen()
     progress(f"Saving the photo list ({len(photos):,} photos)…")
@@ -160,21 +162,28 @@ def do_scan(progress):
     total = store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"]
     if missing > max(20, total // 50):
         photos = scanner.list_pictures(od, progress, DATA, full=True)
+        onedrive_undated = {p["id"] for p in photos if not p["taken"]}
         filedates.fill(od, photos, DATA, progress)
         store.mark_all_unseen()
         store.upsert_many(photos)
     gone = store.drop_unseen()
+    # Dates for the frame, for photos OneDrive hasn't dated (sent with "Send choices to the frame").
+    frame = framedates.build(photos, onedrive_undated, DATA)
+    store.set_meta("dates_fp", frame["fingerprint"])
     scanner.fetch_thumbnails(od, store, THUMBS, progress)
     ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress,
            spot_not_interesting=bool(config.get("spot_not_interesting", False)))
     store.set_meta("last_scan", time.strftime("%d %b %Y %H:%M"))
     return {"photos": len(photos), "removed": gone, "dated_from_files": dates["dated"],
-            "dates_unread": dates["unread"]}
+            "dates_unread": dates["unread"], "undated_by_onedrive": len(onedrive_undated),
+            "frame_dates": {k: v for k, v in frame.items() if k != "fingerprint"}}
 
 
 def do_apply(progress, year=None):
     _changed()
     result = fixer.apply_all(od, store, BACKUPS, progress, lambda pid: scanner.thumb_path(THUMBS, pid), year=year)
+    if not result.get("stopped"):
+        result["dates_sent"] = framedates.send(od, store, DATA, progress)
     store.set_meta("last_apply", time.strftime("%d %b %Y %H:%M"))
     return result
 
@@ -251,7 +260,8 @@ def api_status():
         photos=store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"],
         to_rotate=len(pending),
         to_hide=len(hidden),
-        frame_unsent=fixer.hidden_fingerprint(hidden) != store.get_meta("hidden_sent"),
+        frame_unsent=(fixer.hidden_fingerprint(hidden) != store.get_meta("hidden_sent")
+                      or (store.get_meta("dates_fp") or None) not in (None, store.get_meta("dates_sent"))),
         last_scan=store.get_meta("last_scan"),
         last_apply=store.get_meta("last_apply"),
         doc_model=store.get_meta("doc_model", "not run yet"),
@@ -278,8 +288,11 @@ def api_send_frame():
     """Sends only your frame choices (the hidden list), without turning anything."""
     if not od.signed_in:
         return jsonify(error="Sign in first."), 400
-    return jsonify(started=run_job("Sending choices to the frame",
-                                   lambda progress: {"sent": fixer.save_hidden(od, store, progress)}))
+    def work(progress):
+        sent = fixer.save_hidden(od, store, progress)
+        return {"sent": sent, "dates_sent": framedates.send(od, store, DATA, progress)}
+
+    return jsonify(started=run_job("Sending choices to the frame", work))
 
 
 # ---- Gallery ----

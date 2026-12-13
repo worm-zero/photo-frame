@@ -280,6 +280,11 @@ class FrameActivity : Activity() {
         val taken = item.optJSONObject("photo")?.optString("takenDateTime").orEmpty()
         if (taken.length >= 10 && taken != "null") {
             sb.append("Taken\n").append(formatDate(taken.substring(0, 10))).append("\n\n")
+        } else {
+            val extra = app.library.takenDate(item.optString("id"))
+            if (extra.isNotEmpty()) {
+                sb.append("Taken (worked out by the review tool)\n").append(formatDate(extra)).append("\n\n")
+            }
         }
         val mb = item.optLong("size") / 1_048_576.0
         if (mb > 0) sb.append("Size\n").append("%.1f MB".format(mb))
@@ -513,6 +518,14 @@ class FrameActivity : Activity() {
     }
 
     private fun formatDate(iso: String): String {
+        if (iso.length == 7) {  // only the month is known (from the review tool), e.g. "August 2007"
+            return try {
+                val d = SimpleDateFormat("yyyy-MM", Locale.UK).parse(iso) ?: return ""
+                SimpleDateFormat("MMMM yyyy", Locale.UK).format(d)
+            } catch (_: Exception) {
+                ""
+            }
+        }
         if (iso.length < 10) return ""
         return try {
             val d = SimpleDateFormat("yyyy-MM-dd", Locale.UK).parse(iso) ?: return ""
