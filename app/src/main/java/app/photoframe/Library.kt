@@ -154,10 +154,11 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         }
         val dates = parseExtraDates(text)
         val lines = text.lineSequence().count { it.isNotBlank() }
+        val understood = text.lineSequence().count { dateLine(it) != null }
         prefs.extraDatesNote = when {
             text.isEmpty() -> "No dates from the review tool yet"
             else -> "${"%,d".format(dates.size)} dates from the review tool" +
-                (if (dates.size < lines) " (${lines - dates.size} lines not understood)" else "")
+                (if (understood < lines) " (${lines - understood} lines not understood)" else "")
         } + ", checked at " + java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date())
         synchronized(this) {
             if (dates != extraDates) {
@@ -169,15 +170,16 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         }
     }
 
-    private fun parseExtraDates(text: String): Map<String, String> {
-        val out = HashMap<String, String>()
-        val ok = Regex("""(19|20)\d\d-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?""")
-        for (line in text.lineSequence()) {
-            val p = line.trim().split('\t')
-            if (p.size >= 2 && p[0].isNotEmpty() && ok.matches(p[1])) out[p[0]] = p[1]
-        }
-        return out
+    private val dateFormat = Regex("""(19|20)\d\d-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?""")
+
+    /** One "id<tab>date" line from the review tool, or null if it isn't one. */
+    private fun dateLine(line: String): Pair<String, String>? {
+        val p = line.trim().split('\t')
+        return if (p.size >= 2 && p[0].isNotEmpty() && dateFormat.matches(p[1])) p[0] to p[1] else null
     }
+
+    private fun parseExtraDates(text: String): Map<String, String> =
+        text.lineSequence().mapNotNull { dateLine(it) }.toMap()
 
     /** Stops a photo ever being shown again. Nothing is changed in OneDrive. */
     @Synchronized
@@ -246,6 +248,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
             // A list built under older rules (e.g. the whole drive) is rebuilt from scratch.
             if (needsRebuild) prefs.deltaLink = null
             val savedLink = prefs.deltaLink
+            if (savedLink == null) prefs.extraDatesNote = ""
             val incremental = savedLink != null
             var url = savedLink ?: startUrl()
             val working: HashMap<String, Entry> =
@@ -324,7 +327,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                     syncExtraDates()
                 } catch (e: Exception) {
                     // Not essential; picked up next time. Noted, so Settings can show what went wrong.
-                    prefs.extraDatesNote = "Couldn't read the review tool's dates (${e.message ?: e.javaClass.simpleName}) at " +
+                    val why = if (e is HttpException) "error ${e.code}" else e.message ?: e.javaClass.simpleName
+                    prefs.extraDatesNote = "Couldn't read the review tool's dates ($why) at " +
                         java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date())
                 }
                 val cameraCount = working.values.count { it.camera }

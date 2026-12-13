@@ -258,13 +258,24 @@ class MainSettingsFragment : BaseSettingsFragment() {
             .setMessage("The app closes and opens again in a few seconds.")
             .setPositiveButton("Restart") { _, _ ->
                 val ctx = requireContext().applicationContext
-                val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
-                if (launch?.component == null) {
-                    toast("Couldn't restart the app.")
-                    return@setPositiveButton
+                val isHome = ctx.packageManager.resolveActivity(
+                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                    PackageManager.MATCH_DEFAULT_ONLY,
+                )?.activityInfo?.packageName == ctx.packageName
+                if (!isHome) {
+                    // As the home screen, Android reopens it by itself once the app has closed.
+                    val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.component
+                    if (launch == null) {
+                        toast("Couldn't restart the app.")
+                        return@setPositiveButton
+                    }
+                    ctx.startActivity(Intent.makeRestartActivityTask(launch))
+                } else {
+                    // Closes Settings too, so the frame comes back rather than this page.
+                    requireActivity().finishAffinity()
                 }
-                ctx.startActivity(Intent.makeRestartActivityTask(launch.component))
-                Runtime.getRuntime().exit(0)
+                // A moment for settings still being saved to reach the disk.
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ Runtime.getRuntime().exit(0) }, 500)
             }
             .setNegativeButton("Cancel", null)
             .show()
