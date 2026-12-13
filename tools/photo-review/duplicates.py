@@ -69,6 +69,13 @@ class Refusal(ValueError):
 WORKERS = 6  # OneDrive requests in flight at once: much faster, still well within its limits
 
 
+def copy_marks(name: str) -> int:
+    """How many "this is a copy" markers a file name has: " (2)", " - Copy", "Copy of "…"""
+    stem = os.path.splitext(name)[0]
+    return (len(re.findall(r" \(\d+\)", stem)) + len(re.findall(r" - copy\b", stem, re.I))
+            + (1 if re.match(r"copy (\(\d+\) )?of ", stem, re.I) else 0))
+
+
 def parallel(items, work, workers=WORKERS):
     """Runs work(item) for each item, several at once, yielding (item, result, error) as
     each finishes. If OneDrive can't be reached at all (after the usual retries), stops
@@ -347,8 +354,8 @@ def analyse(root_id, pics_id, folders, items, keep_terms=(), clean_terms=(), eve
     for (folder, _), idx in same_folder.items():
         if len(idx) < 2:
             continue
-        # Keep the plainest name: no " (2)" on the end, then the shortest.
-        idx.sort(key=lambda k: (bool(re.search(r" \(\d+\)\.[^.]+$", files[k]["name"])), len(files[k]["name"]), files[k]["name"]))
+        # Keep the plainest name: the fewest copy markers (" (2)", " - Copy", "Copy of "), then the shortest.
+        idx.sort(key=lambda k: (copy_marks(files[k]["name"]), len(files[k]["name"]), files[k]["name"]))
         keeper = files[idx[0]]
         for k in idx[1:]:
             if files[k]["id"] in clean_ids:
@@ -460,7 +467,7 @@ folders are cleared first.{e(kept_note)}</p>
 along with the Camera Roll files below. Deleted folders go to the OneDrive recycle bin first.</p>
 <table><tr><th>Folder</th><th>Files</th><th>Size</th><th>The copies you keep are in</th></tr>{rows_safe or "<tr><td colspan=4>None found.</td></tr>"}</table>
 
-<h2>Duplicate files in {e(", ".join(r["cleaned"]))} ({len(clean):,} files, {gb(sum(c['size'] for c in clean))})</h2>
+<h2>Duplicate files to remove ({len(clean):,} files, {gb(sum(c['size'] for c in clean))})</h2>
 <p>These are already filed somewhere else, or are a second copy in the same folder. Remove them from the
 Tidy up page (or with <code>duplicates.py --delete</code>). The full list is in
 <code>data\\camera-roll-duplicates.csv</code>. Photos that exist only here are left alone.</p>

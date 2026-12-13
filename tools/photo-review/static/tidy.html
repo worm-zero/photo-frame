@@ -323,8 +323,14 @@ function showResult(res) {
         Tick the ones you want to remove, after checking where their photos are kept. <button id="dupAll" type="button">Tick all</button></p><table><tr><th></th><th>Folder</th><th class="n">Files</th><th class="n">Size</th><th>Photos are kept in</th></tr>` +
         s.safe.map((f) => `<tr><td><input type="checkbox" class="dupFolder" value="${esc(f.id)}"></td><td>${esc(f.path)}</td><td class="n">${n(f.files)}</td><td class="n">${size(f.bytes)}</td><td class="muted">${(f.kept || []).map(esc).join("<br>")}</td></tr>`).join("") + `</table>`;
     }
-    if (s.clean) h += `<p><label><input type="checkbox" id="dupFiles" checked> <b>${n(s.clean)} duplicate files</b> (${size(s.clean_bytes)}): copies in ${esc(s.cleaned.join(", "))} that are already filed elsewhere` +
-      (s.extras ? `, and ${n(s.extras)} second copies sitting in the same folder as the first` : "") + `</label></p>`;
+    if (s.clean) {
+      const filed = s.clean - (s.extras || 0);
+      const parts = [];
+      if (filed) parts.push(`${n(filed)} in ${esc(s.cleaned.join(", "))} already filed elsewhere`);
+      if (s.extras) parts.push(`${n(s.extras)} second copies sitting in the same folder as the first (the copy with the plainest name is kept)`);
+      h += `<p><label><input type="checkbox" id="dupFiles" checked> <b>${n(s.clean)} duplicate files</b> (${size(s.clean_bytes)}): ` +
+        parts.join("; ") + `</label></p>`;
+    }
     if (s.albums && s.albums.length) h += `<p class="muted">Kept as albums (their photos are also in a bigger folder, but they're your own selection): ${s.albums.slice(0, 8).map(esc).join("; ")}${s.albums.length > 8 ? " …" : ""}</p>`;
     if (s.held.length) h += `<p class="muted">Kept on purpose (they hold the copies): ${s.held.map(esc).join("; ")}</p>`;
     h += partialHtml(s);
