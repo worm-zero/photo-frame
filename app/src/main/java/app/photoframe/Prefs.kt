@@ -162,7 +162,36 @@ class Prefs(context: Context) {
         sp.edit().putString("recent", list.joinToString("\n")).apply()
     }
 
+    /** How often an "on this day" photo is picked: 1 in this many, or 0 for never. */
+    var onThisDayEvery: Int
+        get() = sp.getInt("onThisDayEvery", 5)
+        set(v) { sp.edit().putInt("onThisDayEvery", v).apply() }
+
+    /** "On this day" photos shown within the last [withinMs], so they aren't repeated too soon. */
+    @Synchronized
+    fun onThisDayShownSince(withinMs: Long): Set<String> {
+        val cutoff = System.currentTimeMillis() - withinMs
+        return onThisDayShown().filterValues { it >= cutoff }.keys
+    }
+
+    @Synchronized
+    fun markOnThisDayShown(id: String) {
+        val now = System.currentTimeMillis()
+        val kept = onThisDayShown().filterValues { now - it < ON_THIS_DAY_GAP_MS }.toMutableMap()
+        kept[id] = now
+        sp.edit().putString("onThisDayShown", kept.entries.joinToString("\n") { "${it.key}\t${it.value}" }).apply()
+    }
+
+    private fun onThisDayShown(): Map<String, Long> =
+        (sp.getString("onThisDayShown", "") ?: "").split('\n').mapNotNull { line ->
+            val p = line.split('\t')
+            val t = p.getOrNull(1)?.toLongOrNull()
+            if (p[0].isNotEmpty() && t != null) p[0] to t else null
+        }.toMap()
+
     companion object {
         const val MAX_RECENT = 1000
+        /** The same "on this day" photo isn't picked again within this time. */
+        const val ON_THIS_DAY_GAP_MS = 2 * 60 * 60 * 1000L
     }
 }

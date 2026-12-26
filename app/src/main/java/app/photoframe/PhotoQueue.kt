@@ -42,11 +42,19 @@ class PhotoQueue(
 
     /** Downloads one more random photo into the queue. Blocking. Returns false if there is nothing to pick. */
     fun prefetchOne(): Boolean {
-        val avoid = HashSet<String>()
+        val queued = synchronized(this) { ready.map { it.id }.toSet() }
+        // Now and then, a photo taken on today's date in an earlier year ("on this day").
+        // These have their own rule against repeats, as there may be only a few of them.
+        val every = prefs.onThisDayEvery
+        val onThisDay = if (every > 0 && Random.nextInt(every) == 0) {
+            library.pickOnThisDay(queued + prefs.onThisDayShownSince(Prefs.ON_THIS_DAY_GAP_MS))
+        } else {
+            null
+        }
+        val avoid = HashSet<String>(queued)
         avoid.addAll(prefs.recentIds().takeLast(library.size / 2))
-        synchronized(this) { ready.forEach { avoid.add(it.id) } }
 
-        val id = library.pick(avoid) ?: return false
+        val id = onThisDay ?: library.pick(avoid) ?: return false
         val taken = library.takenDate(id)
         val out = File(readyDir, "${safeName(id)}~$taken.jpg")
         try {
@@ -66,6 +74,12 @@ class PhotoQueue(
         ready.removeFirstOrNull()?.let { return it }
         var stored = historyDir.listFiles()?.filter { it.name.endsWith(".jpg") }.orEmpty()
         if (stored.isEmpty()) return null
+        val every = prefs.onThisDayEvery
+        if (every > 0 && Random.nextInt(every) == 0) {
+            // Offline: now and then, a stored photo taken on today's date in an earlier year.
+            val onThisDay = stored.filter { yearsAgoToday(it.name.substringAfter('~', "")) > 0 }
+            if (onThisDay.isNotEmpty()) stored = onThisDay
+        }
         if (prefs.monthOnly) {
             // Offline: still prefer stored photos from the current month, if there are any.
             val m = "%02d".format(java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1)
@@ -83,6 +97,7 @@ class PhotoQueue(
     fun markShown(p: Photo): Photo {
         if (p.id.isEmpty()) return p // already in the offline store
         prefs.addRecent(p.id)
+        if (yearsAgoToday(p.taken) > 0) prefs.markOnThisDayShown(p.id)
         return try {
             val dest = File(historyDir, p.file.name)
             // Any older copy of the same photo (e.g. stored before its date was known) goes.
@@ -228,4 +243,24 @@ class PhotoQueue(
 }
 
 /** File-name-safe form of a OneDrive item id, used to name stored photos. */
+/** "MM-dd" from a date taken that includes the day ("yyyy-MM-dd…"), or null. */
+fun dayKey(taken: String): String? {
+    if (taken.length < 10 || taken[4] != '-' || taken[7] != '-') return null
+    val m = taken.substring(5, 7).toIntOrNull() ?: return null
+    val d = taken.substring(8, 10).toIntOrNull() ?: return null
+    return if (m in 1..12 && d in 1..31) taken.substring(5, 10) else null
+}
+
+/**
+ * How many years ago a photo was taken, if it was taken on today's day and month in an
+ * earlier year ("on this day"); otherwise 0. Needs the full date, not just the month.
+ */
+fun yearsAgoToday(taken: String, now: java.util.Calendar = java.util.Calendar.getInstance()): Int {
+    val key = dayKey(taken) ?: return 0
+    val year = taken.substring(0, 4).toIntOrNull() ?: return 0
+    val today = "%02d-%02d".format(now.get(java.util.Calendar.MONTH) + 1, now.get(java.util.Calendar.DAY_OF_MONTH))
+    val ago = now.get(java.util.Calendar.YEAR) - year
+    return if (key == today && ago > 0) ago else 0
+}
+
 fun safeFileName(id: String): String = id.replace(Regex("[^A-Za-z0-9]"), "_")

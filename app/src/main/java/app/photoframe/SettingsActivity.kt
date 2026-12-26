@@ -175,6 +175,7 @@ class MainSettingsFragment : BaseSettingsFragment() {
     private lateinit var account: Preference
     private lateinit var photos: Preference
     private lateinit var interval: Preference
+    private lateinit var onThisDay: Preference
     private lateinit var onAt: Preference
     private lateinit var offAt: Preference
     private lateinit var screenOff: Preference
@@ -200,6 +201,7 @@ class MainSettingsFragment : BaseSettingsFragment() {
                 app.queue.dropReady()
                 refresh()
             }
+            onThisDay = item("On this day photos") { pickOnThisDay() }
             switch("fillScreen", "Fill the screen", "Crops the edges of some photos", false)
             switch("showDate", "Show the date", "Shows when each photo was taken", true)
         }
@@ -290,6 +292,7 @@ class MainSettingsFragment : BaseSettingsFragment() {
         }
         photos.summary = photoListSummary(app)
         interval.summary = intervalLabel(p.intervalSec)
+        onThisDay.summary = onThisDayLabel(p.onThisDayEvery)
         onAt.summary = hhmm(p.onMinutes)
         offAt.summary = hhmm(p.offMinutes)
         onAt.isEnabled = p.scheduleEnabled
@@ -314,6 +317,27 @@ class MainSettingsFragment : BaseSettingsFragment() {
         } else {
             "Photo Frame isn't the home screen. Tap to choose it"
         }
+    }
+
+    private fun onThisDayLabel(every: Int): String = when (every) {
+        0 -> "Off"
+        5 -> "Often: about 1 photo in 5 is from today's date in an earlier year"
+        else -> "Sometimes: about 1 photo in $every is from today's date in an earlier year"
+    }
+
+    private fun pickOnThisDay() {
+        val options = intArrayOf(0, 10, 5)
+        val labels = arrayOf("Off", "Sometimes (about 1 in 10)", "Often (about 1 in 5)")
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle("On this day photos")
+            .setSingleChoiceItems(labels, options.indexOfFirst { it == p.onThisDayEvery }) { d, which ->
+                p.onThisDayEvery = options[which]
+                app.queue.dropReady()
+                d.dismiss()
+                refresh()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun pickInterval() {

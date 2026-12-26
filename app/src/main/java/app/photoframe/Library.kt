@@ -46,6 +46,23 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     private var allByMonth = Array(13) { ArrayList<String>() }
     private var cameraByMonth = Array(13) { ArrayList<String>() }
 
+    /** Photos with a full date, by day of the year ("MM-dd"), for "on this day". */
+    private var allByDay = HashMap<String, ArrayList<String>>()
+    private var cameraByDay = HashMap<String, ArrayList<String>>()
+
+    /**
+     * A photo taken on today's date in an earlier year, avoiding the ones in [avoid].
+     * Null if there isn't one. Hidden photos are never picked, and "Camera photos only" is followed.
+     */
+    @Synchronized
+    fun pickOnThisDay(avoid: Set<String>): String? {
+        val byDay = if (prefs.cameraOnly) cameraByDay else allByDay
+        val today = java.util.Calendar.getInstance()
+        val key = "%02d-%02d".format(today.get(java.util.Calendar.MONTH) + 1, today.get(java.util.Calendar.DAY_OF_MONTH))
+        val choices = byDay[key].orEmpty().filter { it !in avoid && yearsAgoToday(effectiveTaken(it)) > 0 }
+        return if (choices.isEmpty()) null else choices[Random.nextInt(choices.size)]
+    }
+
     private fun monthPool(): List<String> {
         val m = java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1
         return if (prefs.cameraOnly) cameraByMonth[m] else allByMonth[m]
@@ -479,15 +496,24 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         cameraIds = ArrayList(entries.filter { it.value.camera && it.key !in hidden && it.key !in cloudHidden }.keys)
         val byAll = Array(13) { ArrayList<String>() }
         val byCamera = Array(13) { ArrayList<String>() }
+        val dayAll = HashMap<String, ArrayList<String>>()
+        val dayCamera = HashMap<String, ArrayList<String>>()
         for (id in allIds) {
             val e = entries[id] ?: continue
-            val m = monthOf(effectiveTaken(id))
+            val taken = effectiveTaken(id)
+            val m = monthOf(taken)
             if (m == 0) continue
             byAll[m].add(id)
             if (e.camera) byCamera[m].add(id)
+            dayKey(taken)?.let { k ->
+                dayAll.getOrPut(k) { ArrayList() }.add(id)
+                if (e.camera) dayCamera.getOrPut(k) { ArrayList() }.add(id)
+            }
         }
         allByMonth = byAll
         cameraByMonth = byCamera
+        allByDay = dayAll
+        cameraByDay = dayCamera
     }
 
     private fun save() {

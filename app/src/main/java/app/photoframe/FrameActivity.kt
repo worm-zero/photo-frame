@@ -89,6 +89,8 @@ class FrameActivity : Activity() {
             textSize = 18f
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
             setPadding(dp(16), dp(16), dp(24), dp(16))
+            gravity = Gravity.CENTER_VERTICAL
+            compoundDrawablePadding = dp(8)
         }
         root.addView(
             dateLabel,
@@ -134,7 +136,10 @@ class FrameActivity : Activity() {
         val scale = if (app.prefs.fillScreen) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         front.scaleType = scale
         back.scaleType = scale
-        if (!app.prefs.showDate) dateLabel.text = ""
+        if (!app.prefs.showDate) {
+            dateLabel.text = ""
+            dateLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
+        }
         handler.post(tick)
         startSlideshow()
     }
@@ -515,7 +520,17 @@ class FrameActivity : Activity() {
         // The incoming view is now the one on show.
         front = incoming
         back = outgoing
-        dateLabel.text = if (app.prefs.showDate) formatDate(taken) else ""
+        // Taken on today's date in an earlier year: a small "history" icon and "N years ago".
+        val ago = if (app.prefs.showDate) yearsAgoToday(taken) else 0
+        val date = if (app.prefs.showDate) formatDate(taken) else ""
+        dateLabel.text = when {
+            ago == 1 -> "$date · 1 year ago"
+            ago > 1 -> "$date · $ago years ago"
+            else -> date
+        }
+        dateLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(
+            if (ago > 0) R.drawable.ic_on_this_day else 0, 0, 0, 0,
+        )
     }
 
     private fun formatDate(iso: String): String {
