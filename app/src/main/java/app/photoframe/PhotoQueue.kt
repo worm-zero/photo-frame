@@ -61,6 +61,7 @@ class PhotoQueue(
             fetch(id, out)
         } catch (e: Exception) {
             prefs.addRecent(id) // don't try this one again soon
+            if (id == onThisDay) prefs.markOnThisDayShown(id)
             out.delete()
             throw e
         }
@@ -76,8 +77,12 @@ class PhotoQueue(
         if (stored.isEmpty()) return null
         val every = prefs.onThisDayEvery
         if (every > 0 && Random.nextInt(every) == 0) {
-            // Offline: now and then, a stored photo taken on today's date in an earlier year.
-            val onThisDay = stored.filter { yearsAgoToday(it.name.substringAfter('~', "")) > 0 }
+            // Offline: now and then, a stored photo taken on today's date in an earlier year
+            // (not one shown in the last couple of hours).
+            val recent = prefs.onThisDayShownSince(Prefs.ON_THIS_DAY_GAP_MS).map { safeFileName(it) }.toSet()
+            val onThisDay = stored.filter {
+                yearsAgoToday(it.name.substringAfter('~', "")) > 0 && it.name.substringBefore('~') !in recent
+            }
             if (onThisDay.isNotEmpty()) stored = onThisDay
         }
         if (prefs.monthOnly) {
@@ -95,7 +100,13 @@ class PhotoQueue(
      * Returns the photo as now stored, so it can be shown again when going back.
      */
     fun markShown(p: Photo): Photo {
-        if (p.id.isEmpty()) return p // already in the offline store
+        if (p.id.isEmpty()) {
+            // Already in the offline store. An "on this day" one still counts towards the 2-hour gap.
+            if (yearsAgoToday(p.taken) > 0) {
+                library.idForSafeName(p.file.name.substringBefore('~'))?.let { prefs.markOnThisDayShown(it) }
+            }
+            return p
+        }
         prefs.addRecent(p.id)
         if (yearsAgoToday(p.taken) > 0) prefs.markOnThisDayShown(p.id)
         return try {
@@ -242,7 +253,6 @@ class PhotoQueue(
     }
 }
 
-/** File-name-safe form of a OneDrive item id, used to name stored photos. */
 /** "MM-dd" from a date taken that includes the day ("yyyy-MM-dd…"), or null. */
 fun dayKey(taken: String): String? {
     if (taken.length < 10 || taken[4] != '-' || taken[7] != '-') return null
@@ -258,9 +268,16 @@ fun dayKey(taken: String): String? {
 fun yearsAgoToday(taken: String, now: java.util.Calendar = java.util.Calendar.getInstance()): Int {
     val key = dayKey(taken) ?: return 0
     val year = taken.substring(0, 4).toIntOrNull() ?: return 0
-    val today = "%02d-%02d".format(now.get(java.util.Calendar.MONTH) + 1, now.get(java.util.Calendar.DAY_OF_MONTH))
     val ago = now.get(java.util.Calendar.YEAR) - year
-    return if (key == today && ago > 0) ago else 0
+    return if (key in todayKeys(now) && ago > 0) ago else 0
 }
 
+/** Today as "MM-dd"; on 28 February in a year without a 29th, photos from 29 February count too. */
+fun todayKeys(now: java.util.Calendar = java.util.Calendar.getInstance()): Set<String> {
+    val today = "%02d-%02d".format(now.get(java.util.Calendar.MONTH) + 1, now.get(java.util.Calendar.DAY_OF_MONTH))
+    val leap = (now as? java.util.GregorianCalendar)?.isLeapYear(now.get(java.util.Calendar.YEAR)) ?: true
+    return if (today == "02-28" && !leap) setOf(today, "02-29") else setOf(today)
+}
+
+/** File-name-safe form of a OneDrive item id, used to name stored photos. */
 fun safeFileName(id: String): String = id.replace(Regex("[^A-Za-z0-9]"), "_")

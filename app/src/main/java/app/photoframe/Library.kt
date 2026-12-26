@@ -57,9 +57,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     @Synchronized
     fun pickOnThisDay(avoid: Set<String>): String? {
         val byDay = if (prefs.cameraOnly) cameraByDay else allByDay
-        val today = java.util.Calendar.getInstance()
-        val key = "%02d-%02d".format(today.get(java.util.Calendar.MONTH) + 1, today.get(java.util.Calendar.DAY_OF_MONTH))
-        val choices = byDay[key].orEmpty().filter { it !in avoid && yearsAgoToday(effectiveTaken(it)) > 0 }
+        val choices = todayKeys().flatMap { byDay[it].orEmpty() }
+            .filter { it !in avoid && yearsAgoToday(effectiveTaken(it)) > 0 }
         return if (choices.isEmpty()) null else choices[Random.nextInt(choices.size)]
     }
 
