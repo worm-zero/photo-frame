@@ -548,6 +548,7 @@ class PhotoListFragment : BaseSettingsFragment() {
     private lateinit var checkNow: Preference
     private lateinit var undoRotations: Preference
     private lateinit var unhide: Preference
+    private lateinit var hiddenList: Preference
     private var busy = false
 
     override fun build() {
@@ -587,6 +588,9 @@ class PhotoListFragment : BaseSettingsFragment() {
                 toast("Photos will be shown the way they are stored in OneDrive.")
                 refresh()
             }
+            hiddenList = item("Hidden on this frame", "See which photos are hidden, and show any again") {
+                openPage(HiddenPhotosFragment())
+            }
             unhide = item("Unhide all hidden photos") {
                 app.library.unhideAll()
                 toast("All hidden photos will be shown again.")
@@ -609,6 +613,7 @@ class PhotoListFragment : BaseSettingsFragment() {
         val h = app.library.hiddenCount
         unhide.summary = if (h > 0) "${count(h)} photo(s) hidden on the frame" else "No photos hidden on the frame"
         unhide.isEnabled = h > 0
+        hiddenList.isEnabled = h > 0
     }
 
     private fun showByMonth() {
