@@ -95,6 +95,15 @@ class Prefs(context: Context) {
     var fillScreen: Boolean
         get() = sp.getBoolean("fillScreen", false)
         set(v) { sp.edit().putBoolean("fillScreen", v).apply() }
+    var showCaptions: Boolean
+        get() = sp.getBoolean("showCaptions", true)
+        set(v) { sp.edit().putBoolean("showCaptions", v).apply() }
+
+    /** Version (eTag) of the review tool's captions file last read, so it's only fetched when it changes. */
+    var captionsETag: String
+        get() = sp.getString("captionsETag", "") ?: ""
+        set(v) { sp.edit().putString("captionsETag", v).apply() }
+
     var showDate: Boolean
         get() = sp.getBoolean("showDate", true)
         set(v) { sp.edit().putBoolean("showDate", v).apply() }

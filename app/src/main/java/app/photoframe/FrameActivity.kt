@@ -58,6 +58,7 @@ class FrameActivity : Activity() {
     private lateinit var front: ImageView
     private lateinit var back: ImageView
     private lateinit var dateLabel: TextView
+    private lateinit var captionLabel: TextView
     private lateinit var status: TextView
 
     private var slideshow: Job? = null
@@ -84,16 +85,33 @@ class FrameActivity : Activity() {
         root.addView(back)
         root.addView(front)
 
+        // Bottom right: the event name (from the folder, via the review tool) above the date.
+        captionLabel = TextView(this).apply {
+            setTextColor(0xDDFFFFFF.toInt())
+            textSize = 20f
+            setShadowLayer(6f, 0f, 0f, Color.BLACK)
+            setPadding(dp(16), 0, dp(24), 0)
+            gravity = Gravity.END
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
         dateLabel = TextView(this).apply {
             setTextColor(0xDDFFFFFF.toInt())
             textSize = 18f
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
-            setPadding(dp(16), dp(16), dp(24), dp(16))
+            setPadding(dp(16), dp(4), dp(24), dp(16))
             gravity = Gravity.CENTER_VERTICAL
             compoundDrawablePadding = dp(8)
         }
+        val labels = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            gravity = Gravity.END
+            addView(captionLabel, android.widget.LinearLayout.LayoutParams(WRAP, WRAP).apply { gravity = Gravity.END })
+            addView(dateLabel, android.widget.LinearLayout.LayoutParams(WRAP, WRAP).apply { gravity = Gravity.END })
+        }
         root.addView(
-            dateLabel,
+            labels,
             FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.END),
         )
 
@@ -140,6 +158,7 @@ class FrameActivity : Activity() {
             dateLabel.text = ""
             dateLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
         }
+        if (!app.prefs.showCaptions) captionLabel.visibility = View.GONE
         handler.post(tick)
         startSlideshow()
     }
@@ -198,7 +217,7 @@ class FrameActivity : Activity() {
                             upcoming = async(Dispatchers.IO) { loadNext() }
                             continue
                         }
-                        show(loaded.bitmap, loaded.photo.taken)
+                        show(loaded.bitmap, loaded.photo)
                         status.text = ""
                         val kept = withContext(Dispatchers.IO) { app.queue.markShown(loaded.photo) }
                         trail.add(kept)
@@ -282,6 +301,8 @@ class FrameActivity : Activity() {
             .ifEmpty { "OneDrive (top level)" }
         val sb = StringBuilder()
         sb.append("Folder\n").append(folder).append("\n\n")
+        val caption = app.library.caption(id)
+        if (caption.isNotEmpty()) sb.append("Event name (from the review tool)\n").append(caption).append("\n\n")
         sb.append("File\n").append(item.optString("name")).append("\n\n")
         val taken = item.optJSONObject("photo")?.optString("takenDateTime").orEmpty()
         if (taken.length >= 10 && taken != "null") {
@@ -322,7 +343,7 @@ class FrameActivity : Activity() {
                         try { decodeFor(photo) } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
                     }
                     // Redraw it straight away, if it is still the photo on screen.
-                    if (bmp != null && trail.getOrNull(pos) == photo) show(bmp, photo.taken)
+                    if (bmp != null && trail.getOrNull(pos) == photo) show(bmp, photo)
                 }
             }
             .show()
@@ -365,7 +386,7 @@ class FrameActivity : Activity() {
             return false
         }
         pos = index
-        show(bmp, p.taken)
+        show(bmp, p)
         return true
     }
 
@@ -504,7 +525,8 @@ class FrameActivity : Activity() {
      * (The bars beside a portrait photo are see-through, so fading only the old photo
      * out would let the new one show through them before the fade began.)
      */
-    private fun show(bmp: Bitmap, taken: String) {
+    private fun show(bmp: Bitmap, photo: PhotoQueue.Photo) {
+        val taken = photo.taken
         val incoming = back
         val outgoing = front
         incoming.animate().cancel()
@@ -531,6 +553,9 @@ class FrameActivity : Activity() {
         dateLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(
             if (ago > 0) R.drawable.ic_on_this_day else 0, 0, 0, 0,
         )
+        val caption = if (app.prefs.showCaptions) app.library.caption(photo) else ""
+        captionLabel.text = caption
+        captionLabel.visibility = if (caption.isEmpty()) View.GONE else View.VISIBLE
     }
 
     private fun formatDate(iso: String): String {

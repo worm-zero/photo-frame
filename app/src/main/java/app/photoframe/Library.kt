@@ -28,6 +28,10 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     /** Dates the review tool worked out for photos OneDrive hasn't dated ("yyyy-MM-dd", or
      *  "yyyy-MM" when only the month is known, e.g. from a folder called "Thailand August 2007"). */
     private val extraDatesFile = File(context.filesDir, "extra_dates.tsv")
+    /** Event names from the review tool (from folder names): photo id -> caption, and by stored-file name. */
+    private val captionsFile = File(context.filesDir, "captions.txt")
+    private var captions: Map<String, String> = emptyMap()
+    private var captionsBySafeName: Map<String, String> = emptyMap()
     private val extraDates = HashMap<String, String>()
     private val changed = HashSet<String>()
     private val rotationsFile = File(context.filesDir, "rotations.tsv")
@@ -113,6 +117,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         if (cloudHiddenFile.exists()) cloudHiddenFile.forEachLine { if (it.isNotBlank()) cloudHidden.add(it.trim()) }
         extraDates.clear()
         if (extraDatesFile.exists()) extraDates.putAll(parseExtraDates(extraDatesFile.readText()))
+        setCaptions(if (captionsFile.exists()) parseCaptions(captionsFile.readText()) else emptyMap())
         rotations.clear()
         if (rotationsFile.exists()) {
             rotationsFile.forEachLine { line ->
@@ -178,6 +183,75 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                 rebuild()
             }
         }
+    }
+
+    /** The event name for a photo (e.g. "Skiing in Flaine"), or "" if it hasn't got one. */
+    @Synchronized
+    fun caption(photo: PhotoQueue.Photo): String =
+        if (photo.id.isNotEmpty()) captions[photo.id].orEmpty()
+        else captionsBySafeName[photo.file.name.substringBefore('~')].orEmpty()
+
+    @Synchronized
+    fun caption(id: String): String = captions[id].orEmpty()
+
+    /** How many photos have an event name from the review tool. */
+    val captionsCount: Int
+        @Synchronized get() = captions.size
+
+    @Synchronized
+    private fun setCaptions(map: Map<String, String>) {
+        captions = map
+        captionsBySafeName = map.entries.associate { safeFileName(it.key) to it.value }
+    }
+
+    /** Lines of "caption<TAB>id,id,id..." from the review tool. */
+    private fun parseCaptions(text: String): Map<String, String> {
+        val out = HashMap<String, String>()
+        for (line in text.lineSequence()) {
+            val tab = line.indexOf('\t')
+            if (tab <= 0) continue
+            val caption = line.substring(0, tab).trim()
+            if (caption.isEmpty()) continue
+            for (id in line.substring(tab + 1).split(',')) {
+                val i = id.trim()
+                if (i.isNotEmpty()) out[i] = caption
+            }
+        }
+        return out
+    }
+
+    /**
+     * Reads the review tool's event names (OneDrive: Photo Frame/captions.txt), only when the
+     * file has changed since last time, as it can be large.
+     */
+    fun syncCaptions() {
+        val base = "https://graph.microsoft.com/v1.0/me/drive/root:/Photo%20Frame/captions.txt"
+        val eTag = try {
+            graph.getJson("$base?\$select=eTag").optString("eTag")
+        } catch (e: HttpException) {
+            if (e.code != 404) throw e
+            ""
+        }
+        if (eTag.isEmpty()) {
+            // No file (yet, or any more): no captions.
+            if (captionsCount > 0 || prefs.captionsETag.isNotEmpty()) {
+                setCaptions(emptyMap())
+                captionsFile.delete()
+                prefs.captionsETag = ""
+            }
+            return
+        }
+        if (eTag == prefs.captionsETag && captionsFile.exists()) return
+        val text = graph.getText("$base:/content")
+        val map = parseCaptions(text)
+        val tmp = File(captionsFile.path + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(captionsFile)) {
+            tmp.copyTo(captionsFile, overwrite = true)
+            tmp.delete()
+        }
+        setCaptions(map)
+        prefs.captionsETag = eTag
     }
 
     /**
@@ -397,6 +471,11 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                     val why = if (e is HttpException) "error ${e.code}" else e.message ?: e.javaClass.simpleName
                     prefs.extraDatesNote = "Couldn't read the review tool's dates ($why) at " +
                         java.text.SimpleDateFormat("HH:mm", java.util.Locale.UK).format(java.util.Date())
+                }
+                try {
+                    syncCaptions()
+                } catch (_: Exception) {
+                    // Not essential; picked up next time.
                 }
                 val cameraCount = working.values.count { it.camera }
                 prefs.syncReport = report.text(working.size, cameraCount)

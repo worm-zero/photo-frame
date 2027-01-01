@@ -204,6 +204,10 @@ class MainSettingsFragment : BaseSettingsFragment() {
             onThisDay = item("On this day photos") { pickOnThisDay() }
             switch("fillScreen", "Fill the screen", "Crops the edges of some photos", false)
             switch("showDate", "Show the date", "Shows when each photo was taken", true)
+            switch(
+                "showCaptions", "Show event names",
+                "Shows where a photo came from above the date, from its folder name (set in the review tool)", true,
+            )
         }
 
         category("Screen schedule").apply {
@@ -413,6 +417,7 @@ fun photoListSummary(app: FrameApp): String {
         if (lib.hiddenCount > 0) "%,d hidden".format(lib.hiddenCount) else null,
         if (lib.cloudHiddenCount > 0) "%,d hidden by the review tool".format(lib.cloudHiddenCount) else null,
         if (lib.extraDatesCount > 0) "%,d dated by the review tool".format(lib.extraDatesCount) else null,
+        if (lib.captionsCount > 0) "%,d with event names".format(lib.captionsCount) else null,
         if (lib.rotatedCount > 0) "%,d rotated".format(lib.rotatedCount) else null,
     ).joinToString(", ").let { if (it.isEmpty()) "" else " ($it)" }
     if (!app.prefs.monthOnly) return "%,d photos$extras".format(lib.size)
