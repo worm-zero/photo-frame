@@ -343,7 +343,7 @@ class FrameActivity : Activity() {
             app.library.hide(id)
             app.queue.forget(id, photo.file)
         }
-        Toast.makeText(this, "Hidden. Settings has \"Unhide all\" if you change your mind.", Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "Hidden. Settings › Photo list › Hidden on this frame lets you show it again.", Toast.LENGTH_LONG).show()
         if (wasOnScreen && nav.isActive) nav.complete(1)
     }
 

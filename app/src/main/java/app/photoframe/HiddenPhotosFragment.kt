@@ -24,8 +24,11 @@ import java.util.Locale
 class HiddenPhotosFragment : BaseSettingsFragment() {
     override val pageTitle = "Hidden on this frame"
 
-    /** Name and folder of a photo, looked up in OneDrive; null name means it's gone from OneDrive. */
-    private data class Details(val name: String?, val folder: String)
+    /**
+     * Name and folder of a photo, looked up in OneDrive. A null name means it's gone from
+     * OneDrive; [error] is set if it couldn't be looked up (tried again next time).
+     */
+    private data class Details(val name: String?, val folder: String, val error: String? = null)
 
     private val details = HashMap<String, Details>()
     private lateinit var monthOnly: SwitchPreferenceCompat
@@ -84,10 +87,10 @@ class HiddenPhotosFragment : BaseSettingsFragment() {
         val thumbs = File(requireContext().cacheDir, "hidden-thumbs").apply { mkdirs() }
         loading = lifecycleScope.launch {
             shown.forEachIndexed { i, photo ->
-                val known = details[photo.id]
+                val known = details[photo.id]?.takeIf { it.error == null }
                 val (d, picture) = withContext(Dispatchers.IO) {
                     val d = known ?: lookUp(graph, photo.id)
-                    d to if (d.name != null) thumbnail(graph, thumbs, photo.id) else null
+                    d to if (d.name != null && d.error == null) thumbnail(graph, thumbs, photo.id) else null
                 }
                 details[photo.id] = d
                 if (!isAdded) return@launch
@@ -101,6 +104,7 @@ class HiddenPhotosFragment : BaseSettingsFragment() {
         val d = details[photo.id]
         item.title = when {
             d == null -> "Looking up…"
+            d.error != null -> d.error
             d.name == null -> "No longer in OneDrive"
             else -> d.name
         }
@@ -130,27 +134,32 @@ class HiddenPhotosFragment : BaseSettingsFragment() {
         val path = j.optJSONObject("parentReference")?.optString("path").orEmpty()
         Details(j.optString("name").ifEmpty { null }, Uri.decode(path.substringAfter("root:", "")).trimStart('/'))
     } catch (e: HttpException) {
-        if (e.code == 404) Details(null, "") else Details("(couldn't look this up: error ${e.code})", "")
+        if (e.code == 404) Details(null, "") else Details(null, "", "Couldn't look this up (error ${e.code})")
     } catch (e: Exception) {
-        Details("(couldn't look this up: no connection?)", "")
+        Details(null, "", "Couldn't look this up (no connection?)")
     }
 
     private fun thumbnail(graph: Graph, dir: File, id: String): android.graphics.Bitmap? {
         val f = File(dir, safeFileName(id) + ".jpg")
         return try {
             if (!f.exists() || f.length() == 0L) {
-                val tmp = File(dir, f.name + ".part")
-                graph.download("$GRAPH/me/drive/items/${Uri.encode(id)}/thumbnails/0/small/content", tmp)
-                tmp.renameTo(f)
+                // A temp file of its own, so two downloads of the same picture can't mix.
+                val tmp = File.createTempFile(f.name, ".part", dir)
+                try {
+                    graph.download("$GRAPH/me/drive/items/${Uri.encode(id)}/thumbnails/0/small/content", tmp)
+                    if (!tmp.renameTo(f)) tmp.delete()
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                }
             }
-            BitmapFactory.decodeFile(f.path)
+            BitmapFactory.decodeFile(f.path).also { if (it == null) f.delete() } // fetched again next time
         } catch (_: Exception) {
             null
         }
     }
 
     private fun askUnhide(photo: Library.HiddenPhoto) {
-        val name = details[photo.id]?.name ?: "this photo"
+        val name = details[photo.id]?.takeIf { it.error == null }?.name ?: "this photo"
         MaterialAlertDialogBuilder(requireContext())
             .setTitle("Show it again?")
             .setMessage("$name will be back in the slideshow.")

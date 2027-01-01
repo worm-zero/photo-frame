@@ -22,6 +22,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     private val hidden = HashSet<String>()
     /** When each photo was hidden on the frame (photos hidden before build 25 have no time). */
     private val hiddenAt = HashMap<String, Long>()
+    private val hiddenAtFile = File(context.filesDir, "hidden_at.tsv")
     private val cloudHiddenFile = File(context.filesDir, "cloud_hidden.txt")
     private val cloudHidden = HashSet<String>()
     /** Dates the review tool worked out for photos OneDrive hasn't dated ("yyyy-MM-dd", or
@@ -102,13 +103,11 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     fun load() {
         hidden.clear()
         hiddenAt.clear()
-        if (hiddenFile.exists()) hiddenFile.forEachLine { line ->
-            // "id" or "id<tab>time hidden"
+        if (hiddenFile.exists()) hiddenFile.forEachLine { if (it.isNotBlank()) hidden.add(it.trim()) }
+        if (hiddenAtFile.exists()) hiddenAtFile.forEachLine { line ->
             val p = line.trim().split('\t')
-            if (p[0].isNotEmpty()) {
-                hidden.add(p[0])
-                p.getOrNull(1)?.toLongOrNull()?.let { hiddenAt[p[0]] = it }
-            }
+            val t = p.getOrNull(1)?.toLongOrNull()
+            if (p[0] in hidden && t != null) hiddenAt[p[0]] = t
         }
         cloudHidden.clear()
         if (cloudHiddenFile.exists()) cloudHiddenFile.forEachLine { if (it.isNotBlank()) cloudHidden.add(it.trim()) }
@@ -287,7 +286,8 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     fun idForSafeName(name: String): String? = entries.keys.firstOrNull { safeFileName(it) == name }
 
     private fun saveHidden() {
-        hiddenFile.writeText(hidden.joinToString("\n") { id -> hiddenAt[id]?.let { "$id\t$it" } ?: id })
+        hiddenFile.writeText(hidden.joinToString("\n"))
+        hiddenAtFile.writeText(hiddenAt.entries.joinToString("\n") { "${it.key}\t${it.value}" })
     }
 
     /** A random photo, avoiding the ones in [avoid] where possible. */
@@ -368,7 +368,14 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
                             if (rotations.remove(id) != null) rotationsDropped = true
                         }
                     }
+                    // Photos deleted from OneDrive (or moved out of Pictures) needn't stay hidden
+                    // or rotated: they're gone from the list anyway.
+                    if (rotations.keys.retainAll(working.keys)) rotationsDropped = true
                     if (rotationsDropped) saveRotations()
+                    if (hidden.retainAll(working.keys)) {
+                        hiddenAt.keys.retainAll(hidden)
+                        saveHidden()
+                    }
                     entries.clear()
                     entries.putAll(working)
                     rebuild()
