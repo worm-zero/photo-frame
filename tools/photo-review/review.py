@@ -25,6 +25,7 @@ import scanner
 import filedates
 import framedates
 import captions
+import events
 import organise
 import sort_by_year
 import verify
@@ -190,7 +191,7 @@ def do_scan(progress):
     # Dates for the frame, for photos OneDrive hasn't dated (sent with "Send choices to the frame").
     frame = framedates.build(photos, onedrive_undated, DATA)
     store.set_meta("dates_fp", frame["fingerprint"])
-    caps = captions.build(store, DATA)   # event names from folder names (Tidy up, last step)
+    caps = captions.build(store, DATA)   # event names from folder names (Tidy up, step 7)
     scanner.fetch_thumbnails(od, store, THUMBS, progress)
     ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress,
            spot_not_interesting=bool(config.get("spot_not_interesting", False)))
@@ -434,7 +435,7 @@ STALE = ("Please run the check again first: the last one has expired, "
 def _fresh_plan(tool):
     state = tools_state.get(tool)
     # Organising takes a while to decide (and is re-checked in full before moving anyway).
-    lifetime = 4 * 3600 if tool == "organise" else PLAN_LIFETIME
+    lifetime = 4 * 3600 if tool in ("organise", "events") else PLAN_LIFETIME
     if not state or time.time() - state["at"] > lifetime:
         return None
     return state
@@ -722,6 +723,74 @@ def api_captions_save():
     captions.update_edits(DATA, changes)
     built = captions.build(store, DATA)
     return jsonify(ok=True, photos=built["photos"], folders=captions.folders(store, DATA))
+
+
+@app.post("/api/tool/events")
+def api_tool_events():
+    """Suggests events (trips, busy days) among photos in folders without an event name."""
+    body = request.get_json(silent=True) or {}
+    want_places = bool(body.get("places"))
+
+    def work(progress):
+        root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
+        progress("Looking for trips and busy days…")
+        libraries, counts = events.candidates(root_id, folders, items, DATA)
+        found = events.find(libraries)
+        places = events.add_places(found, DATA, progress) if want_places else None
+        tools_state["events"] = {"at": time.time(), "events": {e["key"]: e for e in found}}
+        public = [{k: v for k, v in e.items() if k not in ("ids", "folders")} for e in found]
+        return {"tool": "events", "stage": "checked",
+                "summary": {"events": public, "counts": dict(counts), "places": places,
+                            "libraries": sorted(libraries)}}
+
+    return jsonify(started=run_job("Finding events", work))
+
+
+@app.post("/api/tool/events/move")
+def api_tool_events_move():
+    """Files the events you named and ticked: {"events": [{"keys": [...], "name": "..."}]}
+    (several keys = suggestions you joined)."""
+    state = _fresh_plan("events")
+    if not state:
+        return jsonify(error=STALE), 400
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("events"), list) or not body["events"]:
+        return jsonify(error="Nothing was moved: nothing was ticked, or the request wasn't understood."), 400
+    plan, chosen, seen, problems = state["events"], [], set(), []
+    for c in body["events"]:
+        keys = c.get("keys") if isinstance(c, dict) else None
+        name = c.get("name") if isinstance(c, dict) else None
+        if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in plan for k in keys):
+            return jsonify(error="Nothing was moved: some events aren't in the current list. Find events again first."), 400
+        if seen & set(keys):
+            return jsonify(error="Nothing was moved: an event was included twice. Reload the page and try again."), 400
+        seen |= set(keys)
+        group = sorted((plan[k] for k in keys), key=lambda e: e["start"])
+        if len({e["library"] for e in group}) > 1:
+            return jsonify(error="Nothing was moved: joined events must be from the same person's photos."), 400
+        if not isinstance(name, str) or not events.folder_name(name, group[0]["start"]):
+            problems.append(f"{group[0]['start']} (no name)")
+            continue
+        merged = dict(group[0])
+        merged["ids"] = [i for e in group for i in e["ids"]]
+        merged["folders"] = [f for e in group for f in e["folders"]]
+        chosen.append({"event": merged, "name": name.strip()})
+    if problems:
+        return jsonify(error="Nothing was moved. Give these a name first: " + "; ".join(problems[:10])), 400
+
+    def work(progress):
+        root_id, pics_id, folders, items = duplicates.list_drive(
+            od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
+        moves, skipped = events.plan_moves(root_id, folders, items, chosen)
+        r = rehome.move_files(od, root_id, folders, moves, progress) if moves else \
+            {"done": 0, "failed": 0, "log": "", "stopped": False}
+        r["skipped"] = skipped
+        r["events"] = len(chosen)
+        r["folders"] = sorted({m["to"] for m in moves})
+        _changed()
+        return {"tool": "events", "stage": "moved", "summary": r}
+
+    return jsonify(started=run_job("Filing events", work))
 
 
 @app.post("/api/tool/verify")

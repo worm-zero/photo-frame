@@ -56,7 +56,15 @@ under the results and confirm. A progress bar shows how far a job has got.
 4. **Sort phone photos into year folders.** E.g. Camera Roll → *Andy's Photos/2016/Phone*. Choose
    whose year folders to use (Andy's or Helen's).
 5. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
-6. **Event names for the frame.** Suggests a caption for each folder from its name, for the frame
+6. **Find events in phone photos.** Since about 2014 most photos went into *<year>/Phone*.
+   This suggests the trips among them (photos taken away from home, using the location each photo
+   has saved; days without photos don't split a trip, a day at home does) and busy days (20+
+   photos, e.g. Christmas). Name the ones you want, join any that belong together, and tick
+   **File** to move them into their own folder in the year they started, e.g. *2019/Cornwall -
+   August 2019* (videos from the same days go too). Optionally suggests place names from
+   OpenStreetMap (one look-up per trip, remembered in `data\places.json`). Then Update the photo
+   list so step 7 picks up the new folders.
+7. **Event names for the frame.** Suggests a caption for each folder from its name, for the frame
    to show above the date: *Skiing in Flaine - March 2014* becomes **Skiing in Flaine**. Library
    and year folders, names like Phone or Camera Roll, and dates are left out; up to three levels are
    kept (*Dunorlan Farm · Rennovation 2 · bed 3*). Change or clear any name and press Save (kept in

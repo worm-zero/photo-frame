@@ -11,7 +11,7 @@ adds nothing:
 and keeping up to three meaningful levels, e.g. "Dunorlan Farm · Rennovation 2 · bed 3".
 Folders left with nothing useful get no caption.
 
-You can change or clear any caption on the Tidy up page; those choices are kept in
+You can change or clear any caption on the Tidy up page (step 7); those choices are kept in
 data/captions.json, by folder path (a folder that's moved or renamed gets a fresh
 suggestion). The captions go to the frame with "Send choices to the frame", as the file
 Photo Frame/captions.txt: one line per caption, "caption<TAB>id,id,id...".

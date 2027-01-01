@@ -16,8 +16,8 @@ import requests
 from onedrive import OneDrive, q
 
 FIELDS = ("id,name,cTag,file,folder,image,photo,video,package,remoteItem,deleted,parentReference,size,"
-          "fileSystemInfo,createdDateTime")
-VERSION = 4
+          "fileSystemInfo,createdDateTime,location")
+VERSION = 5  # 5: photo locations (for finding trips); a new version reads everything afresh once
 FULL_EVERY = 7 * 24 * 3600  # read everything afresh at least weekly, whatever happens
 _lock = threading.Lock()
 
@@ -86,6 +86,11 @@ def _load(od: OneDrive, data_dir: str, everywhere: bool, progress, full: bool):
                     fresh, seen = True, 0
                     state.update(delta=None, folders={}, items={}, full_at=time.time(), odd=[])
                     url = f"{start}/delta?$select={FIELDS}"
+                    continue
+                if (e.response is not None and e.response.status_code == 400 and seen == 0
+                        and ",location" in url):
+                    # Just in case OneDrive won't give locations: carry on without them.
+                    url = url.replace(",location", "")
                     continue
                 raise
             for it in page.get("value", []):
