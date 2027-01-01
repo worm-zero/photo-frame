@@ -734,24 +734,26 @@ def api_tool_events():
     def work(progress):
         root_id, pics_id, folders, items = duplicates.list_drive(od, False, progress)
         progress("Looking for trips and busy days…")
-        libraries, counts = events.candidates(root_id, folders, items, DATA)
+        libraries, counts, targets = events.candidates(root_id, folders, items, DATA)
         found = events.find(libraries)
         places = events.add_places(found, DATA, progress) if want_places else None
-        tools_state["events"] = {"at": time.time(), "events": {e["key"]: e for e in found}}
+        tools_state["events"] = {"at": time.time(), "events": {e["key"]: e for e in found},
+                                 "targets": {lib: set(t) for lib, t in targets.items()}}
         public = [{k: v for k, v in e.items() if k not in ("ids", "folders")} for e in found]
         import listing
         return {"tool": "events", "stage": "checked",
                 "summary": {"events": public, "counts": dict(counts), "places": places,
                             "locations_refused": listing.locations_refused(DATA),
-                            "libraries": sorted(libraries)}}
+                            "libraries": sorted(libraries), "targets": dict(targets)}}
 
     return jsonify(started=run_job("Finding events", work))
 
 
 @app.post("/api/tool/events/move")
 def api_tool_events_move():
-    """Files the events you named and ticked: {"events": [{"keys": [...], "name": "..."}]}
-    (several keys = suggestions you joined)."""
+    """Files the events you named and ticked: {"events": [{"keys": [...], "name": "...",
+    "target": "2019/Cornwall - August 2019" (an existing folder, instead of a name),
+    "exclude": [photo ids you unticked]}]} (several keys = suggestions you joined)."""
     state = _fresh_plan("events")
     if not state:
         return jsonify(error=STALE), 400
@@ -770,23 +772,38 @@ def api_tool_events_move():
         group = sorted((plan[k] for k in keys), key=lambda e: e["start"])
         if len({e["library"] for e in group}) > 1:
             return jsonify(error="Nothing was moved: joined events must be from the same person's photos."), 400
-        if not isinstance(name, str) or not events.folder_name(name, group[0]["start"]):
+        target = c.get("target") or None
+        exclude = c.get("exclude") or []
+        if target is not None and (not isinstance(target, str)
+                                   or target not in state["targets"].get(group[0]["library"], set())):
+            return jsonify(error="Nothing was moved: a chosen folder isn't one of that person's event folders. Find events again first."), 400
+        if not isinstance(exclude, list) or not all(isinstance(i, str) for i in exclude):
+            return jsonify(error="Nothing was moved: the request wasn't understood. Reload the page and try again."), 400
+        if target is None and (not isinstance(name, str) or not events.folder_name(name, group[0]["start"])):
             problems.append(f"{group[0]['start']} (no name)")
             continue
         merged = dict(group[0])
-        merged["ids"] = [i for e in group for i in e["ids"]]
-        merged["folders"] = [f for e in group for f in e["folders"]]
-        chosen.append({"event": merged, "name": name.strip()})
+        keep = [(i, f) for e in group for i, f in zip(e["ids"], e["folders"]) if i not in set(exclude)]
+        if not keep:
+            problems.append(f"{group[0]['start']} (every photo unticked)")
+            continue
+        merged["ids"] = [i for i, _ in keep]
+        merged["folders"] = [f for _, f in keep]
+        # The folder's year and month come from the photos kept (as the page shows them).
+        day_of = {it[0]: it[1] for e in group for it in e["items"]}
+        merged["start"] = min(day_of.get(i, merged["start"]) for i in merged["ids"])
+        chosen.append({"event": merged, "name": (name or "").strip(), "target": target})
     if problems:
-        return jsonify(error="Nothing was moved. Give these a name first: " + "; ".join(problems[:10])), 400
+        return jsonify(error="Nothing was moved. Give these a name (or a folder), or untick them: " + "; ".join(problems[:10])), 400
 
     def work(progress):
         root_id, pics_id, folders, items = duplicates.list_drive(
             od, False, lambda m, *a: progress("Re-checking before moving… " + m.split("… ")[-1]))
-        moves, skipped = events.plan_moves(root_id, folders, items, chosen)
+        moves, skipped, missing = events.plan_moves(root_id, folders, items, chosen)
         r = rehome.move_files(od, root_id, folders, moves, progress) if moves else \
             {"done": 0, "failed": 0, "log": "", "stopped": False}
         r["skipped"] = skipped
+        r["missing"] = missing
         r["events"] = len(chosen)
         r["folders"] = sorted({m["to"] for m in moves})
         _changed()

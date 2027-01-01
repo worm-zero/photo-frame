@@ -539,6 +539,7 @@ function showResult(res) {
       `${s.failed ? `, ${n(s.failed)} failed (find events again to retry)` : ""}.</p>` +
       (s.folders.length ? `<p class="muted">${s.folders.slice(0, 20).map((f) => esc(f.replace(/^[^/]*\//, ""))).join("<br>")}${s.folders.length > 20 ? `<br>…and ${n(s.folders.length - 20)} more` : ""}</p>` : "") +
       (s.stopped ? `<p class="bad">The connection to OneDrive dropped, so it stopped. Each photo was either moved completely or not at all: find events again and carry on.</p>` : "") +
+      (s.missing && s.missing.length ? `<p class="bad">These chosen folders no longer exist, so nothing was added to them: ${s.missing.map(esc).join("; ")}</p>` : "") +
       (s.skipped ? `<p class="muted">${n(s.skipped)} left alone because they'd moved or gone since the events were found.</p>` : "") +
       (s.log ? `<p class="muted">A log of the moves is in ${esc(s.log)}.</p>` : "") +
       `<p class="muted">The new folders get their event names in step 7 after you press <b>Update the photo list</b> (top right); then Send choices to the frame.</p>`);
@@ -658,15 +659,14 @@ function evtFolder(name, start) {
 
 function showEvents(s) {
   const all = s.events, byKey = Object.fromEntries(all.map((e) => [e.key, e]));
-  const c = s.counts || {};
+  const c = s.counts || {}, targets = s.targets || {};
   // Forget choices for suggestions that no longer exist (e.g. filed, or found differently now).
   for (const k of Object.keys(evtSaved)) if (k !== "__joins" && !byKey[k]) delete evtSaved[k];
   evtSaved.__joins = (evtSaved.__joins || []).filter((g) => g.every((k) => byKey[k]));
   evtRemember();
   // Groups: each a list of keys (joined suggestions), in the list's order (newest first).
   let groups = all.map((e) => [e.key]);
-  for (const saved of (evtSaved.__joins || [])) {           // joins you made before, if still possible
-    if (!saved.every((k) => byKey[k])) continue;
+  for (const saved of evtSaved.__joins) {           // joins you made before
     const idx = saved.map((k) => groups.findIndex((g) => g.includes(k)));
     if (new Set(idx).size < 2) continue;
     const merged = [...new Set(idx)].flatMap((i) => groups[i]);
@@ -687,18 +687,26 @@ function showEvents(s) {
   head += `<div class="actions" style="margin-top:0">` +
     `<select id="evtLib" style="min-width:0"><option value="">Everyone's photos</option>${(s.libraries || []).map((l) => `<option value="${esc(l)}">${esc(libName(l))}</option>`).join("")}</select>` +
     `<select id="evtYear" style="min-width:0"><option value="">All years</option>${years.map((y) => `<option>${y}</option>`).join("")}</select>` +
-    `<span class="muted" id="evtCount"></span></div><div id="evtList" style="max-height:70vh;overflow:auto;margin-top:8px"></div>` +
-    `<div class="actions"><button class="primary" id="evtGo">File the ticked events…</button><span class="muted">Your names, ticks and joins are remembered if you find events again.</span></div>`;
+    `<span class="muted" id="evtCount"></span></div><div id="evtList" style="max-height:75vh;overflow:auto;margin-top:8px"></div>` +
+    `<div class="actions"><button class="primary" id="evtGo">File the ticked events…</button><span class="muted">Your names, ticks, unticked photos and joins are remembered if you find events again.</span></div>`;
   box("evtResult", head);
 
   const kindText = { trip: "Away from home", day: "Busy day", dates: "Photos close together" };
   const state = (g) => evtSaved[g[0]] || {};
+  const setState = (g, change) => { evtSaved[g[0]] = { ...state(g), ...change }; evtRemember(); };
+  const open = new Set();   // groups showing all their photos (by first key)
   function groupInfo(g) {
     const es = g.map((k) => byKey[k]).sort((a, b) => a.start < b.start ? -1 : 1);
-    return { es, start: es[0].start, end: es[es.length - 1].end, lib: es[0].library,
+    const items = es.flatMap((e) => e.items);      // [id, day, video, name]
+    const ex = new Set(state(g).ex || []);
+    const chosen = items.filter((it) => !ex.has(it[0]));
+    const days = chosen.map((it) => it[1]).sort();
+    return { es, items, ex, chosen, start: es[0].start, end: es[es.length - 1].end, lib: es[0].library,
+             from: days[0] || es[0].start, to: days[days.length - 1] || es[es.length - 1].end,
              photos: es.reduce((t, e) => t + e.photos, 0), videos: es.reduce((t, e) => t + e.videos, 0),
              suggested: es.map((e) => e.suggested).find((x) => x) || "", place: es.map((e) => e.place).find((x) => x) || "",
-             kind: es.length > 1 ? "Joined" : kindText[es[0].kind], samples: es.flatMap((e) => e.samples).slice(0, 6) };
+             kind: es.length > 1 ? "Joined" : kindText[es[0].kind], samples: es.flatMap((e) => e.samples).slice(0, 6),
+             long: es.some((e) => e.long) };
   }
   let partner = {};   // group index -> the next group shown below it from the same person's photos
   function visible(info) {
@@ -706,6 +714,42 @@ function showEvents(s) {
     return !((lib && info.lib !== lib) || (year && info.start.slice(0, 4) !== year && info.end.slice(0, 4) !== year));
   }
   const tickedCount = () => groups.filter((g) => state(g).file).length;
+  const countText = () => { $("evtCount").textContent = `Showing ${n(+$("evtCount").dataset.shown)} of ${n(groups.length)}. ${n(tickedCount())} ticked to file.`; };
+
+  function whereOptions(info, target) {
+    const list = targets[info.lib] || [], year = info.from.slice(0, 4);
+    const same = list.filter((t) => t.startsWith(year + "/")), other = list.filter((t) => !t.startsWith(year + "/"));
+    const opt = (t) => `<option value="${esc(t)}"${t === target ? " selected" : ""}>${esc(t)}</option>`;
+    return `<option value=""${target ? "" : " selected"}>New folder</option>` +
+      (same.length ? `<optgroup label="Existing folders in ${year}">${same.map(opt).join("")}</optgroup>` : "") +
+      (other.length ? `<optgroup label="Other existing folders">${other.map(opt).join("")}</optgroup>` : "");
+  }
+  function destText(info, st) {
+    if (st.target) return `Adds to: ${libName(info.lib)}/${st.target}`;
+    const name = st.name !== undefined ? st.name : info.suggested, folder = evtFolder(name, info.from);
+    return folder ? `Folder: ${libName(info.lib)}/${info.from.slice(0, 4)}/${folder}` : "";
+  }
+  function selText(info) {
+    const total = info.items.length, k = info.chosen.length;
+    return k === total ? `All ${n(total)} selected` : `${n(k)} of ${n(total)} selected to move`;
+  }
+  function gridHtml(gi, info) {
+    const byDay = {};
+    for (const it of info.items) (byDay[it[1]] = byDay[it[1]] || []).push(it);
+    return Object.keys(byDay).sort().map((d) => {
+      const its = byDay[d], on = its.filter((it) => !info.ex.has(it[0])).length;
+      return `<div style="margin:8px 0 2px"><label style="font-weight:600"><input type="checkbox" class="evtDay" data-g="${gi}" data-day="${d}"` +
+        `${on === its.length ? " checked" : ""}${on > 0 && on < its.length ? " data-part=\"1\"" : ""}> ${esc(dayText(d))}</label> ` +
+        `<span class="muted" style="font-size:13px">${n(on)} of ${n(its.length)}</span></div>` +
+        `<div style="display:flex;gap:4px;flex-wrap:wrap">` + its.map((it) => {
+          const off = info.ex.has(it[0]);
+          const inner = it[2] ? `<div style="height:72px;width:72px;display:grid;place-items:center;background:var(--soft);font-size:11px;text-align:center;overflow:hidden">▶ ${esc(it[3])}</div>`
+            : `<img src="/thumb/${encodeURIComponent(it[0])}" loading="lazy" alt="" style="height:72px;display:block" onerror="const p=this.parentNode;p.style.width='72px';p.style.height='72px';p.style.fontSize='11px';p.textContent=p.title">`;
+          return `<div class="evtPic" data-g="${gi}" data-id="${esc(it[0])}" title="${esc(it[3])}${off ? " (stays where it is)" : ""}" ` +
+            `style="cursor:pointer;border-radius:4px;overflow:hidden;outline:3px solid ${off ? "transparent" : "var(--accent)"};opacity:${off ? ".3" : "1"}">${inner}</div>`;
+        }).join("") + `</div>`;
+    }).join("") + `<p class="muted" style="font-size:13px">Click a photo, or a day's box, to choose what moves. Unticked photos stay where they are and are suggested again next time.</p>`;
+  }
   function draw() {
     let shown = 0;
     const infos = groups.map(groupInfo), vis = infos.map(visible);
@@ -718,64 +762,103 @@ function showEvents(s) {
       const info = infos[gi];
       if (!vis[gi]) return "";
       shown++;
-      const st = state(g), name = st.name !== undefined ? st.name : info.suggested, file = st.file !== undefined ? st.file : false;
-      const canJoin = partner[gi] !== undefined;
-      const long = info.es.some((e) => e.long);
-      const folder = evtFolder(name, info.start);
+      const st = state(g), name = st.name !== undefined ? st.name : info.suggested, file = !!st.file, isOpen = open.has(g[0]);
       return `<div class="evt" data-g="${gi}" style="border-top:1px solid var(--line);padding:10px 0">` +
-        `<div><b>${esc(spanText(info.start, info.end))}</b> <span class="pill">${esc(info.kind)}</span> ` +
+        `<div><b>${esc(spanText(info.from, info.to))}</b> <span class="pill">${esc(info.kind)}</span> ` +
         `<span class="muted">${n(info.photos)} photo${info.photos === 1 ? "" : "s"}${info.videos ? ` + ${n(info.videos)} video${info.videos === 1 ? "" : "s"}` : ""} · ${esc(libName(info.lib))}` +
         `${info.place ? ` · near ${esc(info.place)}` : ""}</span>` +
-        (long ? ` <span class="bad" style="font-size:13px">Over a month long: check it's really one trip (it may include time at home with no photos taken there).</span>` : "") + `</div>` +
-        `<div style="display:flex;gap:4px;margin:6px 0;flex-wrap:wrap">${info.samples.map((id) => `<img src="/thumb/${encodeURIComponent(id)}" loading="lazy" alt="" style="height:64px;border-radius:4px" onerror="this.remove()">`).join("")}</div>` +
+        (info.long ? ` <span class="bad" style="font-size:13px">Over a month long: check it's really one trip (it may include time at home with no photos taken there).</span>` : "") + `</div>` +
+        (isOpen ? "" : `<div style="display:flex;gap:4px;margin:6px 0;flex-wrap:wrap">${info.samples.map((id) => `<img src="/thumb/${encodeURIComponent(id)}" loading="lazy" alt="" style="height:64px;border-radius:4px" onerror="this.remove()">`).join("")}</div>`) +
         `<div class="actions" style="margin-top:4px">` +
-        `<input type="text" class="evtName" data-g="${gi}" value="${esc(name)}" placeholder="Name this event" style="min-width:260px">` +
-        `<label style="font-weight:400"><input type="checkbox" class="evtFile" data-g="${gi}"${file ? " checked" : ""}> File into its own folder</label>` +
-        (canJoin ? `<button type="button" class="evtJoin" data-g="${gi}">Join with the one below</button>` : "") +
+        `<select class="evtWhere" data-g="${gi}" style="min-width:0;max-width:340px">${whereOptions(info, st.target)}</select>` +
+        `<input type="text" class="evtName" data-g="${gi}" value="${esc(name)}" placeholder="Name this event" style="min-width:240px${st.target ? ";display:none" : ""}">` +
+        `<label style="font-weight:400"><input type="checkbox" class="evtFile" data-g="${gi}"${file ? " checked" : ""}> File</label>` +
+        `<button type="button" class="evtOpen" data-g="${gi}">${isOpen ? "Hide photos" : `Show all ${n(info.items.length)}`}</button>` +
+        (partner[gi] !== undefined ? `<button type="button" class="evtJoin" data-g="${gi}">Join with the one below</button>` : "") +
         (g.length > 1 ? `<button type="button" class="evtSplit" data-g="${gi}">Split again</button>` : "") +
-        `</div><div class="muted evtDest" data-g="${gi}" style="font-size:13px">${folder ? `Folder: ${esc(libName(info.lib))}/${info.start.slice(0, 4)}/${esc(folder)}` : ""}</div></div>`;
+        `</div><div class="muted" style="font-size:13px"><span class="evtDest" data-g="${gi}">${esc(destText(info, st))}</span> · <span class="evtSel" data-g="${gi}">${esc(selText(info))}</span></div>` +
+        (isOpen ? `<div class="evtGrid" data-g="${gi}">${gridHtml(gi, info)}</div>` : "") + `</div>`;
     }).join("");
     $("evtList").innerHTML = rows || `<p class="muted">None for this choice.</p>`;
+    document.querySelectorAll(".evtDay[data-part]").forEach((b) => b.indeterminate = true);
     $("evtCount").dataset.shown = shown;
     countText();
   }
-  const countText = () => { $("evtCount").textContent = `Showing ${n(+$("evtCount").dataset.shown)} of ${n(groups.length)}. ${n(tickedCount())} ticked to file.`; };
+  // Redraws one event in place (after choosing photos), keeping the list where it is.
+  function redrawGroup(gi) {
+    const info = groupInfo(groups[gi]), grid = document.querySelector(`.evtGrid[data-g="${gi}"]`);
+    if (grid) { grid.innerHTML = gridHtml(gi, info); grid.querySelectorAll(".evtDay[data-part]").forEach((b) => b.indeterminate = true); }
+    const sel = document.querySelector(`.evtSel[data-g="${gi}"]`), dest = document.querySelector(`.evtDest[data-g="${gi}"]`);
+    if (sel) sel.textContent = selText(info);
+    if (dest) dest.textContent = destText(info, state(groups[gi]));
+  }
+  function tickFileFirstTime(gi) {
+    const g = groups[gi];
+    if (state(g).file !== undefined) return;
+    setState(g, { file: true });
+    const b = document.querySelector(`.evtFile[data-g="${gi}"]`);
+    if (b) b.checked = true;
+    countText();
+  }
   const saveJoins = () => { evtSaved.__joins = groups.filter((g) => g.length > 1); evtRemember(); };
   $("evtList").addEventListener("input", (e) => {
-    const gi = e.target.dataset.g;
-    if (gi === undefined || !e.target.classList.contains("evtName")) return;
-    const g = groups[+gi], info = groupInfo(g), st = evtSaved[g[0]] = { ...state(g), name: e.target.value };
-    if (e.target.value.trim() && st.file === undefined) {  // naming one ticks it, the first time
-      st.file = true;
-      const box = document.querySelector(`.evtFile[data-g="${gi}"]`);
-      if (box) box.checked = true;
-      countText();
-    }
-    const folder = evtFolder(e.target.value, info.start), dest = document.querySelector(`.evtDest[data-g="${gi}"]`);
-    if (dest) dest.textContent = folder ? `Folder: ${libName(info.lib)}/${info.start.slice(0, 4)}/${folder}` : "";
-    evtRemember();
+    if (!e.target.classList.contains("evtName")) return;
+    const gi = +e.target.dataset.g;
+    setState(groups[gi], { name: e.target.value });
+    if (e.target.value.trim()) tickFileFirstTime(gi);
+    redrawGroup(gi);
   });
   $("evtList").addEventListener("change", (e) => {
-    if (!e.target.classList.contains("evtFile")) return;
-    const g = groups[+e.target.dataset.g];
-    evtSaved[g[0]] = { ...state(g), file: e.target.checked };
-    evtRemember();
-    countText();
+    const t = e.target, gi = +t.dataset.g, g = groups[gi];
+    if (t.classList.contains("evtFile")) { setState(g, { file: t.checked }); countText(); }
+    if (t.classList.contains("evtWhere")) {
+      setState(g, { target: t.value });
+      const nameBox = document.querySelector(`.evtName[data-g="${gi}"]`);
+      if (nameBox) nameBox.style.display = t.value ? "none" : "";
+      if (t.value) tickFileFirstTime(gi);
+      redrawGroup(gi);
+    }
+    if (t.classList.contains("evtDay")) {
+      const info = groupInfo(g), ex = new Set(info.ex);
+      for (const it of info.items) if (it[1] === t.dataset.day) { if (t.checked) ex.delete(it[0]); else ex.add(it[0]); }
+      setState(g, { ex: [...ex] });
+      redrawGroup(gi);
+    }
   });
   $("evtList").addEventListener("click", (e) => {
-    const gi = +e.target.dataset.g;
-    if (e.target.classList.contains("evtJoin")) {
+    const pic = e.target.closest(".evtPic");
+    if (pic) {
+      const gi = +pic.dataset.g, g = groups[gi], ex = new Set(state(g).ex || []);
+      if (ex.has(pic.dataset.id)) ex.delete(pic.dataset.id); else ex.add(pic.dataset.id);
+      setState(g, { ex: [...ex] });
+      redrawGroup(gi);
+      return;
+    }
+    const t = e.target, gi = +t.dataset.g;
+    if (t.classList.contains("evtOpen")) {
+      const k = groups[gi][0];
+      if (open.has(k)) open.delete(k); else open.add(k);
+      draw();
+    } else if (t.classList.contains("evtJoin")) {
       const j = partner[gi];
       if (j === undefined) return;
-      const a = groups[gi], b = groups[j], keep = { ...state(b), ...state(a) };
+      const a = groups[gi], b = groups[j], sa = state(a), sb = state(b);
+      const keep = { ...sb, ...sa, ex: [...(sa.ex || []), ...(sb.ex || [])] };
       for (const k of b) delete evtSaved[k];        // so "Split again" doesn't bring back old choices
+      if (open.has(b[0])) open.add(a[0]);
       groups[gi] = [...a, ...b];
       groups.splice(j, 1);
       evtSaved[groups[gi][0]] = keep;
       saveJoins(); draw();
-    } else if (e.target.classList.contains("evtSplit")) {
-      const g = groups[gi];
+    } else if (t.classList.contains("evtSplit")) {
+      const g = groups[gi], st = state(g), ex = new Set(st.ex || []);
       groups.splice(gi, 1, ...g.map((k) => [k]));
+      // Each part keeps the photos you unticked in it; the first keeps the name and folder.
+      g.forEach((k, i) => {
+        const own = byKey[k].items.map((it) => it[0]).filter((id) => ex.has(id));
+        evtSaved[k] = i === 0 ? { ...st, ex: own } : (own.length ? { ex: own } : undefined);
+        if (!evtSaved[k]) delete evtSaved[k];
+      });
       saveJoins(); draw();
     }
   });
@@ -783,24 +866,26 @@ function showEvents(s) {
   $("evtYear").onchange = draw;
   draw();
   $("evtGo").onclick = async () => {
-    const picked = [], unnamed = [];
+    const picked = [], problems = [];
     groups.forEach((g) => {
       const st = state(g), info = groupInfo(g);
       if (!st.file) return;
+      const when = spanText(info.from, info.to);
+      if (!info.chosen.length) { problems.push(`${when} (every photo unticked)`); return; }
       const name = (st.name !== undefined ? st.name : info.suggested).trim();
-      if (!evtFolder(name, info.start)) unnamed.push(spanText(info.start, info.end));
-      else picked.push({ keys: g, name, info });
+      if (!st.target && !evtFolder(name, info.from)) { problems.push(`${when} (no name)`); return; }
+      picked.push({ keys: g, name, target: st.target || null, exclude: [...info.ex], info });
     });
-    if (unnamed.length) { alert("Give these a name, or untick them: " + unnamed.join("; ")); return; }
-    if (!picked.length) { alert("Nothing is ticked. Name an event and tick File into its own folder."); return; }
-    const total = picked.reduce((t, p) => t + p.info.photos + p.info.videos, 0);
-    const list = picked.slice(0, 30).map((p) => `${esc(spanText(p.info.start, p.info.end))} → ${esc(libName(p.info.lib))}/${p.info.start.slice(0, 4)}/${esc(evtFolder(p.name, p.info.start))}`).join("<br>") +
+    if (problems.length) { alert("Give these a name or choose a folder, or untick File: " + problems.join("; ")); return; }
+    if (!picked.length) { alert("Nothing is ticked. Name an event (or choose a folder) and tick File."); return; }
+    const total = picked.reduce((t, p) => t + p.info.chosen.length, 0);
+    const list = picked.slice(0, 30).map((p) => `${esc(spanText(p.info.from, p.info.to))} (${n(p.info.chosen.length)}) → ${esc(destText(p.info, state(p.keys)).replace(/^(Folder|Adds to): /, ""))}`).join("<br>") +
       (picked.length > 30 ? `<br>…and ${n(picked.length - 30)} more` : "");
     const ok = await confirmBox(`File ${n(picked.length)} event${picked.length === 1 ? "" : "s"}?`,
-      `<p>${n(total)} photos and videos will move into new folders inside their year. No photo is changed and nothing is deleted. ` +
-      `Everything is checked again first, and anything that has moved since is left alone.</p><p class="muted" style="max-height:40vh;overflow:auto">${list}</p>`,
-      "Yes, file them", false);
-    if (ok) start("/api/tool/events/move", { events: picked.map(({ keys, name }) => ({ keys, name })) });
+      `<p>${n(total)} photos and videos will move into their event folders. No photo is changed and nothing is deleted. ` +
+      `Photos you unticked stay where they are. Everything is checked again first, and anything that has moved since is left alone.</p>` +
+      `<p class="muted" style="max-height:40vh;overflow:auto">${list}</p>`, "Yes, file them", false);
+    if (ok) start("/api/tool/events/move", { events: picked.map(({ keys, name, target, exclude }) => ({ keys, name, target, exclude })) });
   };
 }
 

@@ -111,6 +111,20 @@ def candidates(root_id, folders, items, data_dir):
 
     libraries = defaultdict(list)
     counts = Counter()
+    # Existing event folders in each library (for adding photos you missed to one of them)
+    targets = defaultdict(list)
+    for fid in folders:
+        path = path_of(fid)
+        parts = path.split("/")
+        if len(parts) < 3 or not PERSON_RE.search(parts[1]):
+            continue
+        if path not in caption_cache:
+            caption_cache[path] = edits[path] if path in edits else captions.suggest(path)
+        if caption_cache[path]:
+            targets["/".join(parts[:2])].append("/".join(parts[2:]))
+    for t in targets.values():
+        t.sort(key=lambda p: (p.split("/")[0] if re.fullmatch(r"(19|20)\d\d", p.split("/")[0]) else "0000", p.lower()),
+               reverse=True)
     for it in items:
         if "file" not in it or "deleted" in it:
             continue
@@ -153,7 +167,7 @@ def candidates(root_id, folders, items, data_dir):
             counts["located"] += loc is not None
         else:
             counts["videos"] += 1
-    return libraries, counts
+    return libraries, counts, targets
 
 
 def _homes(photos):
@@ -202,7 +216,8 @@ def _event(kind, days, lib):
     return {"key": f"{lib}|{start.isoformat()}|{kind}", "kind": kind, "library": lib,
             "start": start.isoformat(), "end": end.isoformat(), "days": (end - start).days + 1,
             "photos": len(stills), "videos": len(photos) - len(stills),
-            "ids": [p["id"] for p in photos], "folders": [p["folder"] for p in photos], "samples": [p["id"] for p in stills[::step][:6]],
+            "ids": [p["id"] for p in photos], "folders": [p["folder"] for p in photos],
+            "items": [[p["id"], p["day"].isoformat(), 1 if p["video"] else 0, p["name"]] for p in photos], "samples": [p["id"] for p in stills[::step][:6]],
             "centre": centre, "located": len(located), "place": "",
             "long": kind == "trip" and (end - start).days + 1 > LONG_TRIP_DAYS,
             "suggested": OCCASIONS.get((start.month, start.day), "") if kind == "day" else ""}
@@ -396,8 +411,9 @@ def folder_name(name: str, start: str) -> str:
 
 
 def plan_moves(root_id, folders, items, chosen):
-    """File moves for the events you named and ticked. chosen: [{"event": merged event, "name": ...}].
-    Only photos still where they were when suggested are moved."""
+    """File moves for the events you named and ticked. chosen: [{"event": merged event, "name": ...,
+    "target": an existing folder inside the library, or None for a new folder}]. Only photos still
+    where they were when suggested are moved. Returns (moves, skipped, missing target folders)."""
     by_id = {it["id"]: it for it in items if "file" in it}
     path_cache = {}
 
@@ -419,10 +435,19 @@ def plan_moves(root_id, folders, items, chosen):
     for fid, (name, parent) in folders.items():
         existing[path_of(parent).lower()].add(name.lower())
 
-    moves, skipped = [], 0
+    existing_folders = {path_of(f).lower() for f in folders}
+    moves, skipped, missing = [], 0, []
     for c in chosen:
-        e, fname = c["event"], folder_name(c["name"], c["event"]["start"])
-        dest = f"{e['library']}/{e['start'][:4]}/{fname}"
+        e = c["event"]
+        if c.get("target"):
+            # Into a folder you chose, which must still be there (it isn't made again).
+            dest = f"{e['library']}/{c['target']}"
+            if dest.lower() not in existing_folders:
+                missing.append(c["target"])
+                skipped += len(e["ids"])
+                continue
+        else:
+            dest = f"{e['library']}/{e['start'][:4]}/{folder_name(c['name'], e['start'])}"
         for pid, was in zip(e["ids"], e["folders"]):
             it = by_id.get(pid)
             if not it:
@@ -433,7 +458,7 @@ def plan_moves(root_id, folders, items, chosen):
                 skipped += 1
                 continue
             moves.append({"id": pid, "name": it.get("name", ""), "from": now, "to": dest,
-                          "why": f"event: {c['name']}", "size": it.get("size") or 0})
+                          "why": f"event: {c.get('target') or c['name']}", "size": it.get("size") or 0})
     for m in sorted(moves, key=lambda m: (m["to"].lower(), m["name"].lower())):
         taken = existing[m["to"].lower()]
         stem, ext = os.path.splitext(m["name"])
@@ -442,4 +467,4 @@ def plan_moves(root_id, folders, items, chosen):
             new, n = f"{stem} ({n}){ext}", n + 1
         taken.add(new.lower())
         m["new_name"] = new
-    return moves, skipped
+    return moves, skipped, missing
