@@ -280,4 +280,6 @@ fun todayKeys(now: java.util.Calendar = java.util.Calendar.getInstance()): Set<S
 }
 
 /** File-name-safe form of a OneDrive item id, used to name stored photos. */
-fun safeFileName(id: String): String = id.replace(Regex("[^A-Za-z0-9]"), "_")
+fun safeFileName(id: String): String = id.replace(NOT_SAFE, "_")
+
+private val NOT_SAFE = Regex("[^A-Za-z0-9]")

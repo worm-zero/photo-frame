@@ -194,14 +194,18 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
     @Synchronized
     fun caption(id: String): String = captions[id].orEmpty()
 
-    /** How many photos have an event name from the review tool. */
+    /** How many photos in the list have an event name from the review tool. */
     val captionsCount: Int
-        @Synchronized get() = captions.size
+        @Synchronized get() = captions.keys.count { it in entries }
 
-    @Synchronized
+    /** Builds the lookups first, then swaps them in, so the slideshow isn't kept waiting. */
     private fun setCaptions(map: Map<String, String>) {
-        captions = map
-        captionsBySafeName = map.entries.associate { safeFileName(it.key) to it.value }
+        val bySafeName = HashMap<String, String>(map.size * 2)
+        for ((id, caption) in map) bySafeName[safeFileName(id)] = caption
+        synchronized(this) {
+            captions = map
+            captionsBySafeName = bySafeName
+        }
     }
 
     /** Lines of "caption<TAB>id,id,id..." from the review tool. */
@@ -234,7 +238,7 @@ class Library(context: Context, private val prefs: Prefs, private val graph: Gra
         }
         if (eTag.isEmpty()) {
             // No file (yet, or any more): no captions.
-            if (captionsCount > 0 || prefs.captionsETag.isNotEmpty()) {
+            if (synchronized(this) { captions.isNotEmpty() } || prefs.captionsETag.isNotEmpty()) {
                 setCaptions(emptyMap())
                 captionsFile.delete()
                 prefs.captionsETag = ""

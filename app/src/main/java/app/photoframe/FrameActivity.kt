@@ -59,6 +59,8 @@ class FrameActivity : Activity() {
     private lateinit var back: ImageView
     private lateinit var dateLabel: TextView
     private lateinit var captionLabel: TextView
+    /** The photo on screen, so the labels can be redrawn when settings change. */
+    private var onScreen: PhotoQueue.Photo? = null
     private lateinit var status: TextView
 
     private var slideshow: Job? = null
@@ -90,8 +92,9 @@ class FrameActivity : Activity() {
             setTextColor(0xDDFFFFFF.toInt())
             textSize = 20f
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
-            setPadding(dp(16), 0, dp(24), 0)
+            setPaddingRelative(dp(16), 0, dp(24), 0)
             gravity = Gravity.END
+            maxWidth = (resources.displayMetrics.widthPixels * 0.6).toInt()
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             visibility = View.GONE
@@ -100,7 +103,7 @@ class FrameActivity : Activity() {
             setTextColor(0xDDFFFFFF.toInt())
             textSize = 18f
             setShadowLayer(6f, 0f, 0f, Color.BLACK)
-            setPadding(dp(16), dp(4), dp(24), dp(16))
+            setPaddingRelative(dp(16), dp(4), dp(24), dp(16))
             gravity = Gravity.CENTER_VERTICAL
             compoundDrawablePadding = dp(8)
         }
@@ -154,11 +157,8 @@ class FrameActivity : Activity() {
         val scale = if (app.prefs.fillScreen) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
         front.scaleType = scale
         back.scaleType = scale
-        if (!app.prefs.showDate) {
-            dateLabel.text = ""
-            dateLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, null, null)
-        }
-        if (!app.prefs.showCaptions) captionLabel.visibility = View.GONE
+        // Settings may have changed (e.g. Show the date, Show event names): redraw the labels.
+        onScreen?.let { showLabels(it) } ?: showLabels(null)
         handler.post(tick)
         startSlideshow()
     }
@@ -526,7 +526,6 @@ class FrameActivity : Activity() {
      * out would let the new one show through them before the fade began.)
      */
     private fun show(bmp: Bitmap, photo: PhotoQueue.Photo) {
-        val taken = photo.taken
         val incoming = back
         val outgoing = front
         incoming.animate().cancel()
@@ -542,6 +541,13 @@ class FrameActivity : Activity() {
         // The incoming view is now the one on show.
         front = incoming
         back = outgoing
+        onScreen = photo
+        showLabels(photo)
+    }
+
+    /** The event name and date at the bottom right, for [photo] (nothing if null). */
+    private fun showLabels(photo: PhotoQueue.Photo?) {
+        val taken = photo?.taken.orEmpty()
         // Taken on today's date in an earlier year: a small "history" icon and "N years ago".
         val ago = if (app.prefs.showDate) yearsAgoToday(taken) else 0
         val date = if (app.prefs.showDate) formatDate(taken) else ""
@@ -553,9 +559,12 @@ class FrameActivity : Activity() {
         dateLabel.setCompoundDrawablesRelativeWithIntrinsicBounds(
             if (ago > 0) R.drawable.ic_on_this_day else 0, 0, 0, 0,
         )
-        val caption = if (app.prefs.showCaptions) app.library.caption(photo) else ""
+        dateLabel.visibility = if (dateLabel.text.isEmpty()) View.GONE else View.VISIBLE
+        val caption = if (app.prefs.showCaptions && photo != null) app.library.caption(photo) else ""
         captionLabel.text = caption
         captionLabel.visibility = if (caption.isEmpty()) View.GONE else View.VISIBLE
+        // With no date line below it, the caption needs the bottom margin itself.
+        captionLabel.setPaddingRelative(dp(16), 0, dp(24), if (dateLabel.visibility == View.GONE) dp(16) else 0)
     }
 
     private fun formatDate(iso: String): String {
