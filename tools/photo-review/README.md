@@ -56,6 +56,12 @@ under the results and confirm. A progress bar shows how far a job has got.
 4. **Sort phone photos into year folders.** E.g. Camera Roll → *Andy's Photos/2016/Phone*. Choose
    whose year folders to use (Andy's or Helen's).
 5. **Check turned photos.** Confirms each turned photo really changed in OneDrive.
+6. **Event names for the frame.** Suggests a caption for each folder from its name, for the frame
+   to show above the date: *Skiing in Flaine - March 2014* becomes **Skiing in Flaine**. Library
+   and year folders, names like Phone or Camera Roll, and dates are left out; up to three levels are
+   kept (*Dunorlan Farm · Rennovation 2 · bed 3*). Change or clear any name and press Save (kept in
+   `data\captions.json`; a folder that's moved or renamed gets a fresh suggestion), then **Send
+   choices to the frame**. Nothing in OneDrive is renamed.
 
 After moving or deleting, press **Update the photo list** so the gallery catches up.
 The same tools can also be run from the command line (`duplicates.py`, `rehome.py`,

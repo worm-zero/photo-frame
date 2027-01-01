@@ -17,12 +17,18 @@ the screen off overnight.
   going if the Wi-Fi drops.
 - **This month in past years (optional).** Show only photos taken in the current calendar
   month, from every year. It moves on by itself each month.
+- **On this day.** About 1 photo in 5 is one taken on today's date in an earlier year, marked
+  with a small clock icon and "N years ago" by the date (Settings › Slideshow; Off, Sometimes
+  or Often). The same one isn't repeated within 2 hours.
+- **Event names.** Where the photo review tool has given a folder a name (*Skiing in Flaine*),
+  it shows above the date (Settings › Slideshow › Show event names).
 - **Screen schedule.** By default the screen is on 07:00 to 22:30. You can change the times
   in settings or turn the schedule off.
 - **Controls.** Tap the right of the screen for the next photo, or the left third to go back
   through the last 50 photos shown. Long-press for a menu: see where the photo is in OneDrive,
   rotate it, hide it (it never appears again), or open settings. Rotating and hiding only affect the frame; nothing is
-  changed in OneDrive.
+  changed in OneDrive. Settings › Photo list › Hidden on this frame lists hidden photos and can
+  show any of them again.
 
 ---
 
