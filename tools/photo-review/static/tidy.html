@@ -349,7 +349,7 @@ function showResult(res) {
         `(${n(fd.file || 0)} from the file, ${n(fd["file name"] || 0)} from the file name, ${n(fd["folder name"] || 0)} from the folder name).` +
         (status.frame_unsent ? " To send them, press Send choices to the frame on the Turn & hide page." : "") : "");
     note.style.display = "block";
-    if (!Object.keys(capDirty).length) loadCaptions();   // folders may have changed
+    if (!capPending()) loadCaptions();   // folders may have changed (typing is recorded as you type)
     return;
   }
   const s = res.summary || {};
@@ -619,14 +619,22 @@ async function loadCaptions() {
 }
 
 function capValue(row) { return row.folder in capDirty ? (capDirty[row.folder] ?? row.suggested) : row.caption; }
+function capEdited(row) { return row.folder in capDirty ? capDirty[row.folder] !== null : row.edited; }
+const capPending = () => Object.keys(capDirty).length;
 
+function capSaveState() {
+  $("capSave").disabled = !capPending();
+  $("capNote").textContent = capPending() ? "Not saved yet." : "";
+}
+
+// The whole table is only redrawn when the list or filter changes, so typing isn't interrupted.
 function drawCaptions() {
   const find = $("capFind").value.trim().toLowerCase(), show = $("capShow").value;
   const rows = capRows.filter((r) => {
-    const v = capValue(r), edited = r.folder in capDirty ? capDirty[r.folder] !== null : r.edited;
+    const v = capValue(r);
     if (show === "with" && !v) return false;
     if (show === "without" && v) return false;
-    if (show === "edited" && !edited) return false;
+    if (show === "edited" && !capEdited(r)) return false;
     return !find || r.folder.toLowerCase().includes(find) || v.toLowerCase().includes(find);
   });
   const named = capRows.filter((r) => capValue(r)).length;
@@ -634,36 +642,43 @@ function drawCaptions() {
     (rows.length !== capRows.length ? ` (showing ${n(rows.length)})` : "");
   $("capTable").innerHTML = rows.length ? `<table><tr><th>Folder</th><th class="n">Photos</th><th>Event name on the frame</th></tr>` +
     rows.map((r) => {
-      const v = capValue(r), edited = r.folder in capDirty ? capDirty[r.folder] !== null : r.edited;
+      const i = capRows.indexOf(r), v = capValue(r);
       return `<tr><td>${esc(shortFolder(r.folder))}</td><td class="n">${n(r.photos)}</td>` +
-        `<td><input type="text" data-folder="${esc(r.folder)}" value="${esc(v)}" placeholder="No event name" style="min-width:240px;width:100%">` +
-        (edited ? `<div class="muted" style="font-size:13px">Suggested: ${r.suggested ? esc(r.suggested) : "none"} ` +
-          `<button data-reset="${esc(r.folder)}" style="padding:1px 8px;font-size:13px">Use this</button></div>` : "") +
+        `<td><input type="text" data-i="${i}" value="${esc(v)}" placeholder="No event name" style="min-width:240px;width:100%">` +
+        `<div class="muted" data-sugg="${i}" style="font-size:13px;display:${v === r.suggested ? "none" : "block"}">` +
+        `Suggested: ${r.suggested ? esc(r.suggested) : "none"} ` +
+        `<button type="button" data-reset="${i}" style="padding:1px 8px;font-size:13px">Use this</button></div>` +
         `</td></tr>`;
     }).join("") + `</table>` : `<p class="muted">No folders match.</p>`;
-  $("capSave").disabled = !Object.keys(capDirty).length;
+  capSaveState();
+}
+
+// Records a typed (or reset) name against what's saved: back to the saved name = no change;
+// back to the suggestion on a changed folder = "follow the suggestion again" (null).
+function capSet(row, v) {
+  if (v === row.caption) delete capDirty[row.folder];
+  else if (v === row.suggested) { if (row.edited) capDirty[row.folder] = null; else delete capDirty[row.folder]; }
+  else capDirty[row.folder] = v;
+  const i = capRows.indexOf(row), sugg = document.querySelector(`[data-sugg="${i}"]`);
+  if (sugg) sugg.style.display = v === row.suggested ? "none" : "block";
+  capSaveState();
 }
 
 $("capFind").addEventListener("input", drawCaptions);
 $("capShow").addEventListener("change", drawCaptions);
-$("capTable").addEventListener("change", (e) => {
-  const folder = e.target.dataset.folder;
-  if (folder === undefined) return;
-  const row = capRows.find((r) => r.folder === folder);
-  const v = e.target.value.trim();
-  // Typing the suggestion back in is the same as going back to it.
-  capDirty[folder] = (v === row.suggested && !row.edited) ? undefined : v;
-  if (capDirty[folder] === undefined) delete capDirty[folder];
-  drawCaptions();
-  $("capNote").textContent = Object.keys(capDirty).length ? "Not saved yet." : "";
+$("capTable").addEventListener("input", (e) => {
+  const row = capRows[+e.target.dataset.i];
+  if (e.target.dataset.i === undefined || !row) return;
+  capSet(row, e.target.value.trim());
 });
+// Keep the button from taking focus, so a click right after typing still works.
+$("capTable").addEventListener("mousedown", (e) => { if (e.target.dataset.reset !== undefined) e.preventDefault(); });
 $("capTable").addEventListener("click", (e) => {
-  const folder = e.target.dataset.reset;
-  if (folder === undefined) return;
-  const row = capRows.find((r) => r.folder === folder);
-  if (row.edited) capDirty[folder] = null; else delete capDirty[folder];
-  drawCaptions();
-  $("capNote").textContent = Object.keys(capDirty).length ? "Not saved yet." : "";
+  const i = e.target.dataset.reset, row = capRows[+i];
+  if (i === undefined || !row) return;
+  const input = document.querySelector(`input[data-i="${i}"]`);
+  if (input) input.value = row.suggested;
+  capSet(row, row.suggested);
 });
 $("capSave").addEventListener("click", async () => {
   $("capSave").disabled = true;
@@ -677,12 +692,12 @@ $("capSave").addEventListener("click", async () => {
   } catch (e) { $("capNote").textContent = "Couldn't save. Is the black window still open?"; $("capSave").disabled = false; }
 });
 $("capSend").addEventListener("click", async () => {
-  if (Object.keys(capDirty).length && !confirm("You have changes that aren't saved. Send without them?")) return;
+  if (capPending() && !confirm("You have changes that aren't saved. Send without them?")) return;
   const r = await api("/api/send_frame", {});
   $("capNote").textContent = r.error ? r.error : "Sending… The frame picks them up at its next check for new photos.";
   refreshStatus();
 });
-window.addEventListener("beforeunload", (e) => { if (Object.keys(capDirty).length) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", (e) => { if (capPending()) { e.preventDefault(); e.returnValue = ""; } });
 
 refreshStatus().then(loadFolders).then(loadCaptions);
 </script>

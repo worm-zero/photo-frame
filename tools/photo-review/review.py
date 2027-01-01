@@ -719,13 +719,7 @@ def api_captions_save():
         return jsonify(error="Nothing to save."), 400
     if job["name"]:
         return jsonify(error="Wait for the current job to finish, then save again."), 409
-    edits = captions.load_edits(DATA)
-    for folder, caption in changes.items():
-        if caption is None:
-            edits.pop(folder, None)
-        else:
-            edits[folder] = captions.tidy(caption)
-    captions.save_edits(DATA, edits)
+    captions.update_edits(DATA, changes)
     built = captions.build(store, DATA)
     return jsonify(ok=True, photos=built["photos"], folders=captions.folders(store, DATA))
 
