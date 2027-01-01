@@ -532,9 +532,23 @@ function showResult(res) {
       (s.log ? `<p class="muted">A log of the photo moves is in ${esc(s.log)}.</p>` : "") +
       `<p class="muted">You can plan again at any time to retry anything that failed, or to tick more folders.</p>` + updateHint);
   }
-  if (res.tool === "events" && res.stage === "checked") { showEvents(s); return; }
+  if (res.tool === "events" && res.stage === "checked") {
+    if (res.summary) { showEvents(res.summary); return; }
+    api(res.fetch || "/api/tool/events/result").then((full) => {
+      if (full && full.summary) showEvents(full.summary);
+    }).catch(() => box("evtResult", `<p class="bad">Couldn't load the events. Press Find events again.</p>`));
+    return;
+  }
   if (res.tool === "events" && res.stage === "moved") {
     const bad = s.failed || s.stopped;
+    if (!s.stopped) {   // the filed events' names, ticks and unticked photos aren't needed any more
+      let sent = [];
+      try { sent = JSON.parse(localStorage.getItem("evtSent") || "[]"); } catch (e) {}
+      for (const k of sent) delete evtSaved[k];
+      evtSaved.__joins = (evtSaved.__joins || []).filter((g) => !g.some((k) => sent.includes(k)));
+      evtRemember();
+      try { localStorage.removeItem("evtSent"); } catch (e) {}
+    }
     box("evtResult", `<p class="big ${bad ? "bad" : "good"}">${n(s.done)} photo${s.done === 1 ? "" : "s"} filed into ${n(s.folders.length)} event folder${s.folders.length === 1 ? "" : "s"}` +
       `${s.failed ? `, ${n(s.failed)} failed (find events again to retry)` : ""}.</p>` +
       (s.folders.length ? `<p class="muted">${s.folders.slice(0, 20).map((f) => esc(f.replace(/^[^/]*\//, ""))).join("<br>")}${s.folders.length > 20 ? `<br>…and ${n(s.folders.length - 20)} more` : ""}</p>` : "") +
@@ -661,7 +675,12 @@ function showEvents(s) {
   const all = s.events, byKey = Object.fromEntries(all.map((e) => [e.key, e]));
   const c = s.counts || {}, targets = s.targets || {};
   // Forget choices for suggestions that no longer exist (e.g. filed, or found differently now).
-  for (const k of Object.keys(evtSaved)) if (k !== "__joins" && !byKey[k]) delete evtSaved[k];
+  for (const k of Object.keys(evtSaved)) {
+    if (k === "__joins") continue;
+    if (!byKey[k]) { delete evtSaved[k]; continue; }
+    const st = evtSaved[k];
+    if (st.target && !(targets[byKey[k].library] || []).includes(st.target)) delete st.target;   // folder gone or renamed
+  }
   evtSaved.__joins = (evtSaved.__joins || []).filter((g) => g.every((k) => byKey[k]));
   evtRemember();
   // Groups: each a list of keys (joined suggestions), in the list's order (newest first).
@@ -716,7 +735,14 @@ function showEvents(s) {
   const tickedCount = () => groups.filter((g) => state(g).file).length;
   const countText = () => { $("evtCount").textContent = `Showing ${n(+$("evtCount").dataset.shown)} of ${n(groups.length)}. ${n(tickedCount())} ticked to file.`; };
 
-  function whereOptions(info, target) {
+  // Only the current choice is drawn with each event; the full folder list is added when the
+  // box is opened (hundreds of folders times hundreds of events would be far too slow).
+  function whereOptions(info, target, full = false) {
+    if (!full) {
+      return `<option value=""${target ? "" : " selected"}>New folder</option>` +
+        (target ? `<option value="${esc(target)}" selected>${esc(target)}</option>` : "") +
+        ((targets[info.lib] || []).length ? `<option value="" disabled>Add to an existing folder…</option>` : "");
+    }
     const list = targets[info.lib] || [], year = info.from.slice(0, 4);
     const same = list.filter((t) => t.startsWith(year + "/")), other = list.filter((t) => !t.startsWith(year + "/"));
     const opt = (t) => `<option value="${esc(t)}"${t === target ? " selected" : ""}>${esc(t)}</option>`;
@@ -801,6 +827,15 @@ function showEvents(s) {
     countText();
   }
   const saveJoins = () => { evtSaved.__joins = groups.filter((g) => g.length > 1); evtRemember(); };
+  const fillWhere = (e) => {
+    const t = e.target;
+    if (!t.classList || !t.classList.contains("evtWhere") || t.dataset.full) return;
+    const g = groups[+t.dataset.g];
+    t.innerHTML = whereOptions(groupInfo(g), state(g).target, true);
+    t.dataset.full = "1";
+  };
+  $("evtList").addEventListener("mousedown", fillWhere);
+  $("evtList").addEventListener("focusin", fillWhere);
   $("evtList").addEventListener("input", (e) => {
     if (!e.target.classList.contains("evtName")) return;
     const gi = +e.target.dataset.g;
@@ -885,7 +920,9 @@ function showEvents(s) {
       `<p>${n(total)} photos and videos will move into their event folders. No photo is changed and nothing is deleted. ` +
       `Photos you unticked stay where they are. Everything is checked again first, and anything that has moved since is left alone.</p>` +
       `<p class="muted" style="max-height:40vh;overflow:auto">${list}</p>`, "Yes, file them", false);
-    if (ok) start("/api/tool/events/move", { events: picked.map(({ keys, name, target, exclude }) => ({ keys, name, target, exclude })) });
+    if (!ok) return;
+    try { localStorage.setItem("evtSent", JSON.stringify(picked.flatMap((p) => p.keys))); } catch (e) {}
+    start("/api/tool/events/move", { events: picked.map(({ keys, name, target, exclude }) => ({ keys, name, target, exclude })) });
   };
 }
 

@@ -266,6 +266,20 @@ def api_signout():
 # ---- Status, scan, apply ----
 
 
+def _light(result):
+    """The last result for the status poll. The events list (with every photo) is large, so the
+    page fetches it once from /api/tool/events/result instead of with every poll."""
+    if isinstance(result, dict) and result.get("tool") == "events" and result.get("stage") == "checked":
+        return {k: v for k, v in result.items() if k != "summary"} | {"fetch": "/api/tool/events/result"}
+    return result
+
+
+@app.get("/api/tool/events/result")
+def api_tool_events_result():
+    r = job["result"]
+    return jsonify(r if isinstance(r, dict) and r.get("tool") == "events" and r.get("stage") == "checked" else {})
+
+
 @app.get("/api/status")
 def api_status():
     pending = store.pending_rotations()
@@ -278,7 +292,7 @@ def api_status():
         job=job["name"],
         message=job["message"],
         error=job["error"],
-        result=job["result"],
+        result=_light(job["result"]),
         done=job["done"],
         total=job["total"],
         photos=store.query("SELECT COUNT(*) AS n FROM photos")[0]["n"],
@@ -783,7 +797,8 @@ def api_tool_events_move():
             problems.append(f"{group[0]['start']} (no name)")
             continue
         merged = dict(group[0])
-        keep = [(i, f) for e in group for i, f in zip(e["ids"], e["folders"]) if i not in set(exclude)]
+        ex = set(exclude)
+        keep = [(i, f) for e in group for i, f in zip(e["ids"], e["folders"]) if i not in ex]
         if not keep:
             problems.append(f"{group[0]['start']} (every photo unticked)")
             continue
