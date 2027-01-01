@@ -84,13 +84,14 @@ def _load(od: OneDrive, data_dir: str, everywhere: bool, progress, full: bool):
                 if e.response is not None and e.response.status_code == 410 and not fresh:
                     # OneDrive can't give changes from that far back: read everything again.
                     fresh, seen = True, 0
-                    state.update(delta=None, folders={}, items={}, full_at=time.time(), odd=[])
+                    state.update(delta=None, folders={}, items={}, full_at=time.time(), odd=[], no_location=False)
                     url = f"{start}/delta?$select={FIELDS}"
                     continue
                 if (e.response is not None and e.response.status_code == 400 and seen == 0
                         and ",location" in url):
                     # Just in case OneDrive won't give locations: carry on without them.
                     url = url.replace(",location", "")
+                    state["no_location"] = True
                     continue
                 raise
             for it in page.get("value", []):
@@ -154,6 +155,15 @@ def _load(od: OneDrive, data_dir: str, everywhere: bool, progress, full: bool):
         if not suspicious:
             _save(path, state)
         return (root, pics_id, folders, items), suspicious
+
+
+def locations_refused(data_dir: str) -> bool:
+    """True if OneDrive wouldn't give photo locations last time everything was read."""
+    try:
+        with open(_path(data_dir, False), encoding="utf-8") as f:
+            return bool(json.load(f).get("no_location"))
+    except (OSError, ValueError):
+        return False
 
 
 def forget(data_dir: str):

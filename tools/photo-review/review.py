@@ -739,8 +739,10 @@ def api_tool_events():
         places = events.add_places(found, DATA, progress) if want_places else None
         tools_state["events"] = {"at": time.time(), "events": {e["key"]: e for e in found}}
         public = [{k: v for k, v in e.items() if k not in ("ids", "folders")} for e in found]
+        import listing
         return {"tool": "events", "stage": "checked",
                 "summary": {"events": public, "counts": dict(counts), "places": places,
+                            "locations_refused": listing.locations_refused(DATA),
                             "libraries": sorted(libraries)}}
 
     return jsonify(started=run_job("Finding events", work))
@@ -762,7 +764,7 @@ def api_tool_events_move():
         name = c.get("name") if isinstance(c, dict) else None
         if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k in plan for k in keys):
             return jsonify(error="Nothing was moved: some events aren't in the current list. Find events again first."), 400
-        if seen & set(keys):
+        if seen & set(keys) or len(set(keys)) != len(keys):
             return jsonify(error="Nothing was moved: an event was included twice. Reload the page and try again."), 400
         seen |= set(keys)
         group = sorted((plan[k] for k in keys), key=lambda e: e["start"])

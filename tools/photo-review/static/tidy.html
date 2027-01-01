@@ -648,16 +648,21 @@ function spanText(a, b) {
   if (ya === yb && ma === mb) return `${+a.slice(8)}–${dayText(b)}`;
   return ya === yb ? `${dayText(a, false)} – ${dayText(b)}` : `${dayText(a)} – ${dayText(b)}`;
 }
+// The same as folder_name() in events.py, so the confirm box shows the folder that's made.
 function evtFolder(name, start) {
-  const clean = name.replace(/[\\/:*?"<>|]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "");
+  const clean = name.replace(/[\\/:*?"<>|\t\r\n]/g, " ").replace(/\s+/g, " ").trim().replace(/[. ]+$/, "");
   if (!clean) return "";
-  if (/(^|[^0-9])(19|20)\d\d([^0-9]|$)/.test(clean)) return clean;
-  return `${clean} - ${MONTHS[+start.slice(5, 7) - 1]} ${start.slice(0, 4)}`;
+  if (/(^|[^0-9])(19|20)\d\d([^0-9]|$)/.test(clean)) return clean.slice(0, 120).replace(/[. ]+$/, "");
+  return `${clean.slice(0, 100).replace(/[. ]+$/, "")} - ${MONTHS[+start.slice(5, 7) - 1]} ${start.slice(0, 4)}`;
 }
 
 function showEvents(s) {
   const all = s.events, byKey = Object.fromEntries(all.map((e) => [e.key, e]));
   const c = s.counts || {};
+  // Forget choices for suggestions that no longer exist (e.g. filed, or found differently now).
+  for (const k of Object.keys(evtSaved)) if (k !== "__joins" && !byKey[k]) delete evtSaved[k];
+  evtSaved.__joins = (evtSaved.__joins || []).filter((g) => g.every((k) => byKey[k]));
+  evtRemember();
   // Groups: each a list of keys (joined suggestions), in the list's order (newest first).
   let groups = all.map((e) => [e.key]);
   for (const saved of (evtSaved.__joins || [])) {           // joins you made before, if still possible
@@ -674,7 +679,9 @@ function showEvents(s) {
     `<p class="${locShare < 30 ? "bad" : "muted"}">${n(c.located)} of them (${locShare}%) have a location saved. ` +
     (locShare < 30 ? "Without locations, trips can only be guessed from dates, so expect fewer and rougher suggestions." : "Trips are found from those.") +
     (c.undated ? ` ${n(c.undated)} have no date and can't be placed.` : "") + `</p>` +
-    (s.places && s.places.failed ? `<p class="muted">Some place names couldn't be looked up this time (OpenStreetMap didn't answer).</p>` : "");
+    (s.locations_refused ? `<p class="bad">OneDrive didn't give photo locations this time, so trips are guessed from dates. It tries again at the next full read of your photos (within a week).</p>` : "") +
+    (s.places && s.places.failed ? `<p class="muted">Some place names couldn't be looked up this time (OpenStreetMap didn't answer).</p>` : "") +
+    (s.places ? `<p class="muted" style="font-size:13px">Place names © OpenStreetMap contributors.</p>` : "");
   if (!all.length) { box("evtResult", head + `<p class="good">Nothing to suggest.</p>`); return; }
   const years = [...new Set(all.map((e) => e.start.slice(0, 4)))].sort().reverse();
   head += `<div class="actions" style="margin-top:0">` +
@@ -693,20 +700,33 @@ function showEvents(s) {
              suggested: es.map((e) => e.suggested).find((x) => x) || "", place: es.map((e) => e.place).find((x) => x) || "",
              kind: es.length > 1 ? "Joined" : kindText[es[0].kind], samples: es.flatMap((e) => e.samples).slice(0, 6) };
   }
-  function draw() {
+  let partner = {};   // group index -> the next group shown below it from the same person's photos
+  function visible(info) {
     const lib = $("evtLib").value, year = $("evtYear").value;
+    return !((lib && info.lib !== lib) || (year && info.start.slice(0, 4) !== year && info.end.slice(0, 4) !== year));
+  }
+  const tickedCount = () => groups.filter((g) => state(g).file).length;
+  function draw() {
     let shown = 0;
+    const infos = groups.map(groupInfo), vis = infos.map(visible);
+    partner = {};
+    infos.forEach((info, gi) => {
+      if (!vis[gi]) return;
+      for (let j = gi + 1; j < groups.length; j++) if (vis[j] && infos[j].lib === info.lib) { partner[gi] = j; break; }
+    });
     const rows = groups.map((g, gi) => {
-      const info = groupInfo(g);
-      if ((lib && info.lib !== lib) || (year && info.start.slice(0, 4) !== year && info.end.slice(0, 4) !== year)) return "";
+      const info = infos[gi];
+      if (!vis[gi]) return "";
       shown++;
       const st = state(g), name = st.name !== undefined ? st.name : info.suggested, file = st.file !== undefined ? st.file : false;
-      const next = groups[gi + 1], canJoin = next && groupInfo(next).lib === info.lib;
+      const canJoin = partner[gi] !== undefined;
+      const long = info.es.some((e) => e.long);
       const folder = evtFolder(name, info.start);
       return `<div class="evt" data-g="${gi}" style="border-top:1px solid var(--line);padding:10px 0">` +
         `<div><b>${esc(spanText(info.start, info.end))}</b> <span class="pill">${esc(info.kind)}</span> ` +
         `<span class="muted">${n(info.photos)} photo${info.photos === 1 ? "" : "s"}${info.videos ? ` + ${n(info.videos)} video${info.videos === 1 ? "" : "s"}` : ""} · ${esc(libName(info.lib))}` +
-        `${info.place ? ` · near ${esc(info.place)}` : ""}</span></div>` +
+        `${info.place ? ` · near ${esc(info.place)}` : ""}</span>` +
+        (long ? ` <span class="bad" style="font-size:13px">Over a month long: check it's really one trip (it may include time at home with no photos taken there).</span>` : "") + `</div>` +
         `<div style="display:flex;gap:4px;margin:6px 0;flex-wrap:wrap">${info.samples.map((id) => `<img src="/thumb/${encodeURIComponent(id)}" loading="lazy" alt="" style="height:64px;border-radius:4px" onerror="this.remove()">`).join("")}</div>` +
         `<div class="actions" style="margin-top:4px">` +
         `<input type="text" class="evtName" data-g="${gi}" value="${esc(name)}" placeholder="Name this event" style="min-width:260px">` +
@@ -716,9 +736,10 @@ function showEvents(s) {
         `</div><div class="muted evtDest" data-g="${gi}" style="font-size:13px">${folder ? `Folder: ${esc(libName(info.lib))}/${info.start.slice(0, 4)}/${esc(folder)}` : ""}</div></div>`;
     }).join("");
     $("evtList").innerHTML = rows || `<p class="muted">None for this choice.</p>`;
-    const ticked = groups.filter((g) => state(g).file).length;
-    $("evtCount").textContent = `Showing ${n(shown)} of ${n(groups.length)}. ${n(ticked)} ticked to file.`;
+    $("evtCount").dataset.shown = shown;
+    countText();
   }
+  const countText = () => { $("evtCount").textContent = `Showing ${n(+$("evtCount").dataset.shown)} of ${n(groups.length)}. ${n(tickedCount())} ticked to file.`; };
   const saveJoins = () => { evtSaved.__joins = groups.filter((g) => g.length > 1); evtRemember(); };
   $("evtList").addEventListener("input", (e) => {
     const gi = e.target.dataset.g;
@@ -728,6 +749,7 @@ function showEvents(s) {
       st.file = true;
       const box = document.querySelector(`.evtFile[data-g="${gi}"]`);
       if (box) box.checked = true;
+      countText();
     }
     const folder = evtFolder(e.target.value, info.start), dest = document.querySelector(`.evtDest[data-g="${gi}"]`);
     if (dest) dest.textContent = folder ? `Folder: ${libName(info.lib)}/${info.start.slice(0, 4)}/${folder}` : "";
@@ -738,14 +760,17 @@ function showEvents(s) {
     const g = groups[+e.target.dataset.g];
     evtSaved[g[0]] = { ...state(g), file: e.target.checked };
     evtRemember();
-    const ticked = groups.filter((x) => state(x).file).length;
-    $("evtCount").textContent = $("evtCount").textContent.replace(/\d[\d,]* ticked/, `${n(ticked)} ticked`);
+    countText();
   });
   $("evtList").addEventListener("click", (e) => {
     const gi = +e.target.dataset.g;
     if (e.target.classList.contains("evtJoin")) {
-      const a = groups[gi], b = groups[gi + 1], keep = { ...state(b), ...state(a) };
-      groups.splice(gi, 2, [...a, ...b]);
+      const j = partner[gi];
+      if (j === undefined) return;
+      const a = groups[gi], b = groups[j], keep = { ...state(b), ...state(a) };
+      for (const k of b) delete evtSaved[k];        // so "Split again" doesn't bring back old choices
+      groups[gi] = [...a, ...b];
+      groups.splice(j, 1);
       evtSaved[groups[gi][0]] = keep;
       saveJoins(); draw();
     } else if (e.target.classList.contains("evtSplit")) {
