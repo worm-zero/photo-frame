@@ -24,6 +24,7 @@ import rehome
 import scanner
 import filedates
 import framedates
+import captions
 import organise
 import sort_by_year
 import verify
@@ -53,6 +54,8 @@ if store.get_meta("hidden_sent") is None:
     # Before this version the list was only sent by Apply, which has been used: assume what's
     # chosen now is what the frame has, so "not sent yet" only appears after a new change.
     store.set_meta("hidden_sent", fixer.hidden_fingerprint(store.hidden_ids()))
+if not os.path.exists(os.path.join(DATA, captions.FILE)) and store.query("SELECT 1 FROM photos LIMIT 1"):
+    captions.build(store, DATA)   # first start with event names: suggest them straight away
 app = Flask(__name__, static_folder=None)
 
 
@@ -187,13 +190,15 @@ def do_scan(progress):
     # Dates for the frame, for photos OneDrive hasn't dated (sent with "Send choices to the frame").
     frame = framedates.build(photos, onedrive_undated, DATA)
     store.set_meta("dates_fp", frame["fingerprint"])
+    caps = captions.build(store, DATA)   # event names from folder names (Tidy up, last step)
     scanner.fetch_thumbnails(od, store, THUMBS, progress)
     ai.run(store, lambda pid: scanner.thumb_path(THUMBS, pid), MODELS, progress,
            spot_not_interesting=bool(config.get("spot_not_interesting", False)))
     store.set_meta("last_scan", time.strftime("%d %b %Y %H:%M"))
     return {"photos": len(photos), "removed": gone, "dated_from_files": dates["dated"],
             "dates_unread": dates["unread"], "undated_by_onedrive": len(onedrive_undated),
-            "frame_dates": {k: v for k, v in frame.items() if k != "fingerprint"}}
+            "frame_dates": {k: v for k, v in frame.items() if k != "fingerprint"},
+            "frame_captions": caps["photos"]}
 
 
 def do_apply(progress, year=None):
@@ -201,6 +206,7 @@ def do_apply(progress, year=None):
     result = fixer.apply_all(od, store, BACKUPS, progress, lambda pid: scanner.thumb_path(THUMBS, pid), year=year)
     if not result.get("stopped"):
         result["dates_sent"] = framedates.send(od, store, DATA, progress)
+        result["captions_sent"] = captions.send(od, store, DATA, progress)
     store.set_meta("last_apply", time.strftime("%d %b %Y %H:%M"))
     return result
 
@@ -278,7 +284,8 @@ def api_status():
         to_rotate=len(pending),
         to_hide=len(hidden),
         frame_unsent=(fixer.hidden_fingerprint(hidden) != store.get_meta("hidden_sent")
-                      or (store.get_meta("dates_fp") or None) not in (None, store.get_meta("dates_sent"))),
+                      or (store.get_meta("dates_fp") or None) not in (None, store.get_meta("dates_sent"))
+                      or (store.get_meta("captions_fp") or None) not in (None, store.get_meta("captions_sent"))),
         last_scan=store.get_meta("last_scan"),
         last_apply=store.get_meta("last_apply"),
         doc_model=store.get_meta("doc_model", "not run yet"),
@@ -308,7 +315,8 @@ def api_send_frame():
         return jsonify(error="Sign in first."), 400
     def work(progress):
         sent = fixer.save_hidden(od, store, progress)
-        return {"sent": sent, "dates_sent": framedates.send(od, store, DATA, progress)}
+        return {"sent": sent, "dates_sent": framedates.send(od, store, DATA, progress),
+                "captions_sent": captions.send(od, store, DATA, progress)}
 
     return jsonify(started=run_job("Sending choices to the frame", work))
 
@@ -693,6 +701,33 @@ def api_tool_organise_move():
         return {"tool": "organise", "stage": "moved", "summary": r}
 
     return jsonify(started=run_job("Organising by year", work))
+
+
+@app.get("/api/captions")
+def api_captions():
+    """Every folder with photos, with its suggested and chosen event name for the frame."""
+    return jsonify(folders=captions.folders(store, DATA))
+
+
+@app.post("/api/captions")
+def api_captions_save():
+    """Saves changed event names: {"edits": {folder: caption, or null to go back to the suggestion}}."""
+    body = request.get_json(silent=True) or {}
+    changes = body.get("edits")
+    if not isinstance(changes, dict) or not all(isinstance(k, str) and (v is None or isinstance(v, str))
+                                                for k, v in changes.items()):
+        return jsonify(error="Nothing to save."), 400
+    if job["name"]:
+        return jsonify(error="Wait for the current job to finish, then save again."), 409
+    edits = captions.load_edits(DATA)
+    for folder, caption in changes.items():
+        if caption is None:
+            edits.pop(folder, None)
+        else:
+            edits[folder] = captions.tidy(caption)
+    captions.save_edits(DATA, edits)
+    built = captions.build(store, DATA)
+    return jsonify(ok=True, photos=built["photos"], folders=captions.folders(store, DATA))
 
 
 @app.post("/api/tool/verify")

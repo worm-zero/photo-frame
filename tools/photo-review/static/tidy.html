@@ -190,6 +190,31 @@
     <div class="actions"><button class="primary" data-run="ver">Check</button></div>
     <div class="result" id="verResult"></div>
   </section>
+
+  <!-- 6. Event names for the frame -->
+  <section class="card" id="cap">
+    <h2><span class="num">6</span>Event names for the frame</h2>
+    <p class="what">The frame can show where a photo came from above its date, taken from its folder name:
+      "Skiing in Flaine - March 2014" becomes <b>Skiing in Flaine</b>. Years, dates and names like Phone or
+      Camera Roll are left out. Change any name, or clear it if the folder name isn't helpful. Nothing in
+      OneDrive is renamed.</p>
+    <div class="actions" style="margin-top:0">
+      <input type="text" id="capFind" placeholder="Find a folder or name" style="min-width:260px">
+      <select id="capShow" style="min-width:0">
+        <option value="all">All folders</option>
+        <option value="with">With an event name</option>
+        <option value="without">Without an event name</option>
+        <option value="edited">Changed by you</option>
+      </select>
+      <span class="muted" id="capCount"></span>
+    </div>
+    <div id="capTable" style="max-height:520px;overflow:auto;margin-top:10px"></div>
+    <div class="actions">
+      <button class="primary" id="capSave" disabled>Save changes</button>
+      <button id="capSend" disabled>Send choices to the frame</button>
+      <span class="muted" id="capNote"></span>
+    </div>
+  </section>
 </main>
 
 <datalist id="folderList"></datalist>
@@ -324,6 +349,7 @@ function showResult(res) {
         `(${n(fd.file || 0)} from the file, ${n(fd["file name"] || 0)} from the file name, ${n(fd["folder name"] || 0)} from the folder name).` +
         (status.frame_unsent ? " To send them, press Send choices to the frame on the Turn & hide page." : "") : "");
     note.style.display = "block";
+    if (!Object.keys(capDirty).length) loadCaptions();   // folders may have changed
     return;
   }
   const s = res.summary || {};
@@ -548,6 +574,9 @@ async function refreshStatus() {
   busy = !!status.job;
   $("who").textContent = status.signed_in ? "Signed in to OneDrive" : "Not signed in — sign in on the Turn & hide page";
   document.querySelectorAll("[data-run], #rescanBtn, #dupGo, #rehGo, #srtGo, #orgGo").forEach((b) => b.disabled = busy || !status.signed_in);
+  $("capSend").disabled = busy || !status.signed_in || !status.frame_unsent;
+  $("capSend").className = status.frame_unsent ? "primary" : "";
+  $("capSend").textContent = status.frame_unsent ? "Send choices to the frame" : "Frame is up to date";
 
   const p = $("progress");
   if (busy) {
@@ -577,7 +606,85 @@ async function refreshStatus() {
   polling = setTimeout(refreshStatus, busy ? 1000 : 6000);
 }
 
-refreshStatus().then(loadFolders);
+// ---------- Event names for the frame ----------
+let capRows = [], capDirty = {};
+const shortFolder = (f) => f.replace(/^[^/]*\/?/, "") || "(Pictures, not in a folder)";
+
+async function loadCaptions() {
+  try {
+    const r = await api("/api/captions");
+    capRows = r.folders || []; capDirty = {};
+    drawCaptions();
+  } catch (e) { $("capNote").textContent = "Couldn't load the folder list."; }
+}
+
+function capValue(row) { return row.folder in capDirty ? (capDirty[row.folder] ?? row.suggested) : row.caption; }
+
+function drawCaptions() {
+  const find = $("capFind").value.trim().toLowerCase(), show = $("capShow").value;
+  const rows = capRows.filter((r) => {
+    const v = capValue(r), edited = r.folder in capDirty ? capDirty[r.folder] !== null : r.edited;
+    if (show === "with" && !v) return false;
+    if (show === "without" && v) return false;
+    if (show === "edited" && !edited) return false;
+    return !find || r.folder.toLowerCase().includes(find) || v.toLowerCase().includes(find);
+  });
+  const named = capRows.filter((r) => capValue(r)).length;
+  $("capCount").textContent = `${n(capRows.length)} folders, ${n(named)} with an event name` +
+    (rows.length !== capRows.length ? ` (showing ${n(rows.length)})` : "");
+  $("capTable").innerHTML = rows.length ? `<table><tr><th>Folder</th><th class="n">Photos</th><th>Event name on the frame</th></tr>` +
+    rows.map((r) => {
+      const v = capValue(r), edited = r.folder in capDirty ? capDirty[r.folder] !== null : r.edited;
+      return `<tr><td>${esc(shortFolder(r.folder))}</td><td class="n">${n(r.photos)}</td>` +
+        `<td><input type="text" data-folder="${esc(r.folder)}" value="${esc(v)}" placeholder="No event name" style="min-width:240px;width:100%">` +
+        (edited ? `<div class="muted" style="font-size:13px">Suggested: ${r.suggested ? esc(r.suggested) : "none"} ` +
+          `<button data-reset="${esc(r.folder)}" style="padding:1px 8px;font-size:13px">Use this</button></div>` : "") +
+        `</td></tr>`;
+    }).join("") + `</table>` : `<p class="muted">No folders match.</p>`;
+  $("capSave").disabled = !Object.keys(capDirty).length;
+}
+
+$("capFind").addEventListener("input", drawCaptions);
+$("capShow").addEventListener("change", drawCaptions);
+$("capTable").addEventListener("change", (e) => {
+  const folder = e.target.dataset.folder;
+  if (folder === undefined) return;
+  const row = capRows.find((r) => r.folder === folder);
+  const v = e.target.value.trim();
+  // Typing the suggestion back in is the same as going back to it.
+  capDirty[folder] = (v === row.suggested && !row.edited) ? undefined : v;
+  if (capDirty[folder] === undefined) delete capDirty[folder];
+  drawCaptions();
+  $("capNote").textContent = Object.keys(capDirty).length ? "Not saved yet." : "";
+});
+$("capTable").addEventListener("click", (e) => {
+  const folder = e.target.dataset.reset;
+  if (folder === undefined) return;
+  const row = capRows.find((r) => r.folder === folder);
+  if (row.edited) capDirty[folder] = null; else delete capDirty[folder];
+  drawCaptions();
+  $("capNote").textContent = Object.keys(capDirty).length ? "Not saved yet." : "";
+});
+$("capSave").addEventListener("click", async () => {
+  $("capSave").disabled = true;
+  try {
+    const r = await api("/api/captions", { edits: capDirty });
+    if (r.error) { $("capNote").textContent = r.error; $("capSave").disabled = false; return; }
+    capRows = r.folders || capRows; capDirty = {};
+    drawCaptions();
+    $("capNote").textContent = `Saved. ${n(r.photos)} photos have an event name. Press Send choices to the frame to send them.`;
+    refreshStatus();
+  } catch (e) { $("capNote").textContent = "Couldn't save. Is the black window still open?"; $("capSave").disabled = false; }
+});
+$("capSend").addEventListener("click", async () => {
+  if (Object.keys(capDirty).length && !confirm("You have changes that aren't saved. Send without them?")) return;
+  const r = await api("/api/send_frame", {});
+  $("capNote").textContent = r.error ? r.error : "Sending… The frame picks them up at its next check for new photos.";
+  refreshStatus();
+});
+window.addEventListener("beforeunload", (e) => { if (Object.keys(capDirty).length) { e.preventDefault(); e.returnValue = ""; } });
+
+refreshStatus().then(loadFolders).then(loadCaptions);
 </script>
 </body>
 </html>

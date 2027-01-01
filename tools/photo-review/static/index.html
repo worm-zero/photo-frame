@@ -191,8 +191,9 @@ async function refreshStatus() {
   else if (status.result && status.result.sent !== undefined) {
     b.className = "banner"; b.style.display = "block";
     b.textContent = `Sent to the frame: ${n(status.result.sent)} photos hidden` +
-      (status.result.dates_sent !== undefined && status.result.dates_sent !== null ? ` and dates for ${n(status.result.dates_sent)} photos OneDrive hasn't dated` : "") +
-      `. The frame picks this up at its next check (or when you reopen the app on it).`;
+      (status.result.dates_sent !== undefined && status.result.dates_sent !== null ? `, dates for ${n(status.result.dates_sent)} photos OneDrive hasn't dated` : "") +
+      (status.result.captions_sent !== undefined && status.result.captions_sent !== null ? `, event names for ${n(status.result.captions_sent)} photos` : "") +
+      `. The frame picks this up at its next check for new photos.`;
   }
   else if (status.result && status.result.fixed !== undefined) {
     const r = status.result;
